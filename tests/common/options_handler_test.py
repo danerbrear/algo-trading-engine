@@ -20,6 +20,7 @@ from algo_trading_engine.options_helpers import OptionsRetrieverHelper
 from algo_trading_engine.dto import OptionContractDTO, OptionBarDTO
 from algo_trading_engine.vo import StrikePrice, ExpirationDate
 from algo_trading_engine._internal.util.date_formats import DateFormats
+from algo_trading_engine._internal.util.market_clock import market_now
 from algo_trading_engine.enums import OptionType, StrategyType
 
 
@@ -1587,7 +1588,7 @@ class TestOptionsHandlerPhase5Integration:
 
     def test_api_rate_limiting(self, options_handler):
         """Test API rate limiting behavior."""
-        test_date = datetime.now()
+        test_date = market_now().date()
         api_call_count = 0
 
         def mock_fetch_func(*_args, **_kwargs):
@@ -1598,7 +1599,7 @@ class TestOptionsHandlerPhase5Integration:
         with patch.object(options_handler.api_retry_handler, "fetch_with_retry") as mock_retry:
             mock_retry.side_effect = mock_fetch_func
             for _ in range(3):
-                options_handler._fetch_contracts_from_api("SPY", test_date.date())
+                options_handler._fetch_contracts_from_api("SPY", test_date)
             assert api_call_count == 3
 
     def test_comprehensive_validation(self, options_handler, sample_contracts):
