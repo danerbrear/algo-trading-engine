@@ -26,7 +26,11 @@ def identity_post_load(symbol: str, data: pd.DataFrame) -> pd.DataFrame:
 
 
 def default_ohlcv_schema() -> DataFrameSchema:
-    """Pandera schema for yfinance OHLCV bars (additional columns allowed after ``post_load``)."""
+    """Pandera schema for ``Ticker.history(start=..., end=..., interval=...)``.
+
+    yfinance defaults are ``auto_adjust=True`` and ``actions=True``, which always
+    include dividends and splits. ``Capital Gains`` is present for ETFs and mutual funds.
+    """
     return DataFrameSchema(
         {
             "Open": Column(float, coerce=True),
@@ -34,6 +38,9 @@ def default_ohlcv_schema() -> DataFrameSchema:
             "Low": Column(float, coerce=True),
             "Close": Column(float, coerce=True),
             "Volume": Column(float, coerce=True),
+            "Dividends": Column(float, coerce=True),
+            "Stock Splits": Column(float, coerce=True),
+            "Capital Gains": Column(float, coerce=True, required=False),
         },
         strict=True,
     )

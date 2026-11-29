@@ -41,7 +41,7 @@ def _schema_errors_from_extra_columns() -> SchemaErrors:
             "Volume": [1_000_000.0],
             "Dividends": [0.0],
             "Stock Splits": [0.0],
-            "Capital Gains": [0.0],
+            "NotFromYahoo": [0.0],
         },
         index=pd.date_range("2024-01-01", periods=1, freq="D"),
     )

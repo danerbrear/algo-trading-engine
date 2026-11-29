@@ -18,6 +18,9 @@ def _ohlcv_frame(rows: int = 5) -> pd.DataFrame:
             "Low": [99.0] * rows,
             "Close": [100.5] * rows,
             "Volume": [1_000_000.0] * rows,
+            "Dividends": [0.0] * rows,
+            "Stock Splits": [0.0] * rows,
+            "Capital Gains": [0.0] * rows,
         },
         index=index,
     )

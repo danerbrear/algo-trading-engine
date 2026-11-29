@@ -822,11 +822,11 @@ class TestStrategyUniverseSchema:
 
         strategy = SchemaOverrideStrategy()
         with pytest.raises(SchemaError):
-            load_strategy_frame(strategy, _daily_ohlcv(5))
+            strategy.universe.replace("SPY", _daily_ohlcv(5))
 
         frame = _daily_ohlcv(5)
         frame["SMA_20"] = frame["Close"].rolling(window=2, min_periods=1).mean()
-        load_strategy_frame(strategy, frame)
+        strategy.universe.replace("SPY", frame)
         assert "SMA_20" in strategy.universe.frame("SPY").columns
 
     def test_on_universe_load_complete_does_not_validate(self):

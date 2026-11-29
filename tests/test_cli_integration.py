@@ -279,6 +279,8 @@ def test_backtest_main_schema_errors(mock_getenv, mock_engine_class, capsys):
             "Close": [100.5],
             "Volume": [1_000_000.0],
             "Dividends": [0.0],
+            "Stock Splits": [0.0],
+            "NotFromYahoo": [0.0],
         },
         index=pd.date_range("2024-01-01", periods=1, freq="D"),
     )

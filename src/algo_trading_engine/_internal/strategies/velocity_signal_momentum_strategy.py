@@ -5,11 +5,12 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Callable, Optional, Sequence
 import pandas as pd
+from pandera.pandas import Column, DataFrameSchema
 
 from algo_trading_engine._internal.util.market_clock import label_position
 from algo_trading_engine._internal.util.date_formats import DateFormats
 from algo_trading_engine.strategy import Strategy
-from algo_trading_engine.vo.universe import PostLoadCallback, UniverseSet
+from algo_trading_engine.vo.universe import PostLoadCallback, UniverseSet, default_ohlcv_schema
 from algo_trading_engine.indicators.sma_indicator import SMAIndicator
 from algo_trading_engine.vo import Position, create_position
 from algo_trading_engine.enums import OptionType, StrategyType
@@ -56,19 +57,25 @@ class VelocitySignalMomentumStrategy(Strategy):
         self.add_indicator(SMAIndicator(period=30))
 
     @staticmethod
-    def _enrich_velocity_frame(symbol: str, data: pd.DataFrame) -> pd.DataFrame:
-        del symbol
-        enriched = data.copy()
-        if enriched.empty:
-            return enriched
-        enriched["SMA_15"] = enriched["Close"].rolling(window=15).mean()
-        enriched["SMA_30"] = enriched["Close"].rolling(window=30).mean()
-        enriched["MA_Velocity_15_30"] = enriched["SMA_15"] / enriched["SMA_30"]
-        enriched["Velocity_Changes"] = enriched["MA_Velocity_15_30"].diff()
-        return enriched
+    def universe_schema() -> DataFrameSchema:
+        """OHLCV bars plus the velocity columns derived in ``on_universe_load_complete``."""
+        base = default_ohlcv_schema()
+        columns = dict(base.columns)
+        for name in ("SMA_15", "SMA_30", "MA_Velocity_15_30", "Velocity_Changes"):
+            columns[name] = Column(float, nullable=True, coerce=True)
+        return DataFrameSchema(columns, strict=True)
 
     def on_universe_load_complete(self) -> PostLoadCallback:
-        return self._enrich_velocity_frame
+        def enrich(symbol: str, data: pd.DataFrame) -> pd.DataFrame:
+            del symbol
+            enriched = data.copy()
+            enriched["SMA_15"] = enriched["Close"].rolling(window=15).mean()
+            enriched["SMA_30"] = enriched["Close"].rolling(window=30).mean()
+            enriched["MA_Velocity_15_30"] = enriched["SMA_15"] / enriched["SMA_30"]
+            enriched["Velocity_Changes"] = enriched["MA_Velocity_15_30"].diff()
+            return enriched
+
+        return enrich
 
     def on_new_date(
         self,

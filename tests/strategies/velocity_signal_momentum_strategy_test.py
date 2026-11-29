@@ -23,6 +23,23 @@ from algo_trading_engine.strategy import Strategy
 from algo_trading_engine.vo import ExpirationDate, Option, Position, StrikePrice, TreasuryRates, create_position
 
 
+def _load_closes(strategy: VelocitySignalMomentumStrategy, prices: Sequence[float], index: pd.DatetimeIndex) -> None:
+    """Store closes through the real universe schema, including derived velocity columns."""
+    frame = pd.DataFrame(
+        {
+            "Open": prices,
+            "High": prices,
+            "Low": prices,
+            "Close": prices,
+            "Volume": [1_000_000.0] * len(index),
+            "Dividends": [0.0] * len(index),
+            "Stock Splits": [0.0] * len(index),
+        },
+        index=index,
+    )
+    strategy.universe.replace(strategy.universe.symbols[0], frame)
+
+
 def _new_strategy(**kwargs) -> VelocitySignalMomentumStrategy:
     """Build a strategy whose option callbacks are mocks."""
     handler = Mock()
@@ -492,8 +509,7 @@ class TestVelocityBuySignal:
         base_prices = [100] * 30 + [95] * 5 + [98, 102, 105, 107, 108, 109, 110] + [110] * (len(dates) - 42)
         remaining_days = len(dates) - len(base_prices)
         prices = base_prices + [110] * remaining_days
-        market_data = pd.DataFrame({"Close": prices}, index=dates)
-        load_strategy_frame(strategy, market_data)
+        _load_closes(strategy, prices, dates)
         result = strategy._has_buy_signal(datetime(2024, 2, 8), "SPY")
         assert result is True
 
@@ -543,8 +559,7 @@ class TestVelocityBuySignal:
         base_prices = [100] * 65 + [95, 96, 97]
         remaining_days = len(dates) - len(base_prices)
         prices = base_prices + [97] * remaining_days
-        market_data = pd.DataFrame({"Close": prices}, index=dates)
-        load_strategy_frame(strategy, market_data)
+        _load_closes(strategy, prices, dates)
         result = strategy._has_buy_signal(datetime(2024, 3, 8), "SPY")
         assert result is False
 
@@ -563,8 +578,7 @@ class TestVelocityBuySignal:
         base_prices = [100] * 30 + [95] + [95 + i * 0.1 for i in range(39)]
         remaining_days = len(dates) - len(base_prices)
         prices = base_prices + [base_prices[-1]] * remaining_days
-        market_data = pd.DataFrame({"Close": prices}, index=dates)
-        load_strategy_frame(strategy, market_data)
+        _load_closes(strategy, prices, dates)
         result = strategy._has_buy_signal(datetime(2024, 2, 5), "SPY")
         assert result is False
 
@@ -583,8 +597,7 @@ class TestVelocityBuySignal:
         base_prices = [100] * 30 + [95] * (len(dates) - 30)
         remaining_days = len(dates) - len(base_prices)
         prices = base_prices + [95] * remaining_days
-        market_data = pd.DataFrame({"Close": prices}, index=dates)
-        load_strategy_frame(strategy, market_data)
+        _load_closes(strategy, prices, dates)
         result = strategy._has_buy_signal(datetime(2024, 2, 15), "SPY")
         assert result is False
 
@@ -603,8 +616,7 @@ class TestVelocityBuySignal:
         base_prices = [100] * 5 + [95] * 2 + [98, 102, 105, 107, 108, 109, 110] + [107] * 55
         remaining_days = len(dates) - len(base_prices)
         prices = base_prices + [107] * remaining_days
-        market_data = pd.DataFrame({"Close": prices}, index=dates)
-        load_strategy_frame(strategy, market_data)
+        _load_closes(strategy, prices, dates)
         result = strategy._has_buy_signal(datetime(2024, 3, 10), "SPY")
         assert result is False
 
@@ -640,8 +652,7 @@ class TestVelocityBuySignal:
         base_prices = [100] * 30 + [95] * 2 + [98, 102, 105, 107, 108, 109, 110] + [108.35] * 30
         remaining_days = len(dates) - len(base_prices)
         prices = base_prices + [108.35] * remaining_days
-        market_data = pd.DataFrame({"Close": prices}, index=dates)
-        load_strategy_frame(strategy, market_data)
+        _load_closes(strategy, prices, dates)
         result = strategy._has_buy_signal(datetime(2024, 2, 2), "SPY")
         assert isinstance(result, bool)
 
@@ -662,8 +673,19 @@ class TestVelocityStrategyMarketData:
         )
         dates = pd.date_range("2024-01-01", "2024-03-10", freq="D")
         prices = [100 + i * 0.1 for i in range(len(dates))]
-        market_data = pd.DataFrame({"Close": prices}, index=dates)
-        load_strategy_frame(strategy, market_data)
+        market_data = pd.DataFrame(
+            {
+                "Open": prices,
+                "High": prices,
+                "Low": prices,
+                "Close": prices,
+                "Volume": [1_000_000.0] * len(dates),
+                "Dividends": [0.0] * len(dates),
+                "Stock Splits": [0.0] * len(dates),
+            },
+            index=dates,
+        )
+        strategy.universe.replace("SPY", market_data)
         data = strategy.universe.frame("SPY")
         assert "SMA_15" in data.columns
         assert "SMA_30" in data.columns

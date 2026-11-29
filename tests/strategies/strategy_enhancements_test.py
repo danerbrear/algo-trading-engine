@@ -113,6 +113,10 @@ class TestVelocitySignalMomentumStrategyEnhancements:
 
     def test_universe_load_precomputes_moving_averages(self):
         """Universe post_load enriches frames with velocity moving averages."""
+        frame = self.sample_data.copy()
+        frame["Dividends"] = 0.0
+        frame["Stock Splits"] = 0.0
+        self.strategy.universe.replace("SPY", frame)
         data = self.strategy.universe.frame("SPY")
         assert "SMA_15" in data.columns
         assert "SMA_30" in data.columns

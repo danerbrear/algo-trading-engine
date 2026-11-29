@@ -41,11 +41,11 @@ def load_strategy_frame(
 
 
 def _store_fixture_frame(universe: Universe, symbol: str, data: pd.DataFrame) -> None:
-    """Store a test frame without re-running enrich or rejecting extra columns."""
+    """Store a test frame without re-running enrich or applying the strategy schema."""
     original_post_load = universe.post_load
     original_schema = universe.schema
     universe.post_load = identity_post_load
-    universe.schema = DataFrameSchema(original_schema.columns, strict=False, coerce=True)
+    universe.schema = DataFrameSchema({}, strict=False, coerce=True)
     try:
         universe.replace(symbol, _ensure_ohlcv(data))
     finally:
@@ -66,4 +66,8 @@ def _ensure_ohlcv(data: pd.DataFrame) -> pd.DataFrame:
         frame["Low"] = frame["Close"]
     if "Volume" not in frame.columns:
         frame["Volume"] = 0.0
+    if "Dividends" not in frame.columns:
+        frame["Dividends"] = 0.0
+    if "Stock Splits" not in frame.columns:
+        frame["Stock Splits"] = 0.0
     return frame
