@@ -338,6 +338,7 @@ class TestPaperTradingEngineFromConfig:
         mock_strategy = self._strategy_with_universe("QQQ", _ohlcv_frame())
         mock_retriever_instance = MagicMock()
         mock_retriever_instance.load_treasury_rates.return_value = None
+        mock_retriever_instance.get_live_price.return_value = None
         mock_data_retriever.return_value = mock_retriever_instance
         config = PaperTradingConfig(strategy_type=mock_strategy, api_key="test_key", use_free_tier=True)
         engine = PaperTradingEngine.from_config(config)
@@ -354,6 +355,7 @@ class TestPaperTradingEngineFromConfig:
         mock_strategy = self._strategy_with_universe("QQQ", _ohlcv_frame())
         mock_retriever_instance = MagicMock()
         mock_retriever_instance.load_treasury_rates.return_value = None
+        mock_retriever_instance.get_live_price.return_value = None
         mock_data_retriever.return_value = mock_retriever_instance
         config = PaperTradingConfig(strategy_type=mock_strategy, api_key="test_key", use_free_tier=True)
         PaperTradingEngine.from_config(config)
@@ -402,6 +404,7 @@ class TestPaperTradingEngineFromConfig:
         mock_strategy = self._strategy_with_universe("SPY", _ohlcv_frame())
         mock_retriever_instance = MagicMock()
         mock_retriever_instance.load_treasury_rates.return_value = None
+        mock_retriever_instance.get_live_price.return_value = None
         mock_data_retriever.return_value = mock_retriever_instance
         config = PaperTradingConfig(strategy_type=mock_strategy, api_key="test_key", use_free_tier=True)
         PaperTradingEngine.from_config(config)

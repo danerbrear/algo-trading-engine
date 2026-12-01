@@ -1,13 +1,45 @@
 from datetime import datetime, timezone
-from typing import Any, cast
+from typing import Any, Callable, Sequence, cast
 from unittest.mock import MagicMock, patch
+
+import pytest
+
 from algo_trading_engine.database.decision_store import JsonDecisionStore, generate_decision_id
 from algo_trading_engine.dto import DecisionResponseDTO, ProposedPositionRequestDTO
 from algo_trading_engine._internal.trade.recommendation_engine import InteractiveStrategyRecommender
 from algo_trading_engine._internal.trade.capital_manager import CapitalManager
 from algo_trading_engine.enums import StrategyType
-from algo_trading_engine.vo import Option
+from algo_trading_engine.strategy import Strategy
+from algo_trading_engine.vo import Option, Position
 from algo_trading_engine.vo import create_position
+
+
+class _UnloadedUniverseStrategy(Strategy):
+    """Strategy whose universe has symbols but no loaded bars."""
+
+    universe_set = ["SPY"]
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.on_new_date_called = False
+
+    def on_new_date(
+        self,
+        date: datetime,
+        positions: tuple[Position, ...],
+        add_position: Callable[[Position], None],
+        remove_position: Strategy.RemovePositionCallback,
+    ) -> None:
+        del date, positions, add_position, remove_position
+        self.on_new_date_called = True
+
+    def on_end(
+        self,
+        positions: Sequence[Position],
+        remove_position: Strategy.RemovePositionCallback,
+        date: datetime,
+    ) -> None:
+        del positions, remove_position, date
 
 
 def _stub_universe_close(strategy: MagicMock, close: float = 500) -> None:
@@ -456,3 +488,19 @@ def test_position_from_decision_converts_utc_instant_to_eastern_entry_date(tmp_p
 
     assert position.entry_date == datetime(2025, 12, 8, 20, 30)
     assert position.get_days_held(datetime(2025, 12, 9, 10, 0)) == 1
+
+
+def test_run_raises_when_universe_has_no_data(tmp_path):
+    """A strategy with no loaded bars must raise instead of returning."""
+    strategy = _UnloadedUniverseStrategy()
+    store = JsonDecisionStore(base_dir=str(tmp_path))
+    capital_manager = CapitalManager(
+        {"strategies": {"_unloadeduniversestrategy": {"allocated_capital": 10000.0, "max_risk_percentage": 0.05}}},
+        store,
+    )
+    recommender = InteractiveStrategyRecommender(strategy, store, capital_manager, auto_yes=True)
+
+    with pytest.raises(Exception, match="[Nn]o data"):
+        recommender.run(datetime(2025, 8, 8))
+
+    assert strategy.on_new_date_called is False
