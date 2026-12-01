@@ -41,10 +41,7 @@ class InteractiveStrategyRecommender:
         separately (as they both call on_new_date internally).
         """
 
-        # Validate strategy data
-        if getattr(self.strategy, "data", None) is None:
-            get_logger().warning("No data found for strategy")
-            return
+        self._require_loaded_universe()
 
         # Get current price (needed for both opens and closes)
         current_price = self._get_current_price(date)
@@ -156,6 +153,19 @@ class InteractiveStrategyRecommender:
         return answer in {"y", "yes"}
 
     # ---------- Helper methods for unified run() ----------
+
+    def _require_loaded_universe(self) -> None:
+        """Raise when no universe symbol has a loaded, non-empty frame."""
+        symbols = self.strategy.universe.symbols
+        if symbols:
+            for symbol in symbols:
+                try:
+                    frame = self.strategy.universe.frame(symbol)
+                except KeyError:
+                    continue
+                if frame is not None and not frame.empty:
+                    return
+        raise ValueError("No data found for strategy")
 
     def _get_current_price(self, date: datetime) -> Optional[float]:
         """Determine current price for the given date."""
