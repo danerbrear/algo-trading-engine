@@ -16,14 +16,11 @@ from loguru import logger
 if TYPE_CHECKING:
     from algo_trading_engine.gui import RunObserver
 
-RunType = Literal["backtest", "trade"]
+RunType = Literal["backtest", "trade", "screener"]
 LogLevel = Literal["debug", "info", "warn"]
 
 _LOG_DIR_DEFAULT = "logs"
-_FILE_BY_RUN_TYPE: dict[RunType, str] = {
-    "backtest": "backtest.log",
-    "trade": "trade.log",
-}
+_FILE_BY_RUN_TYPE: dict[RunType, str] = {"backtest": "backtest.log", "trade": "trade.log", "screener": "screener.log"}
 _LOGURU_LEVEL: dict[str, str] = {
     "debug": "DEBUG",
     "info": "INFO",
