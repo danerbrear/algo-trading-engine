@@ -13,7 +13,7 @@ from decimal import Decimal
 from pathlib import Path
 from unittest.mock import Mock, patch
 from zoneinfo import ZoneInfo
-from polygon.rest.models import Agg
+from massive.rest.models import Agg
 from algo_trading_engine.options_handler import OptionsHandler
 from algo_trading_engine._internal.common.cache.options_cache_manager import OptionsCacheManager
 from algo_trading_engine.options_helpers import OptionsRetrieverHelper
@@ -563,7 +563,7 @@ class TestOptionsRetrieverHelper:
         assert any(("Invalid ticker format" in issue for issue in issues))
 
 
-"\nIntegration tests for Phase 3 OptionsHandler implementation.\n\nThis module tests the complete API functionality including:\n- Contract fetching from API and cache\n- Bar data fetching from API and cache\n- Error handling and retry logic\n- Rate limiting through APIRetryHandler\n- Filtering capabilities\n"
+"\nIntegration tests for Phase 3 OptionsHandler implementation.\n\nThis module tests the complete API functionality including:\n- Contract fetching from API and cache\n- Bar data fetching from API and cache\n- Error handling and retry logic\n- Rate limiting through MassiveRequestExecutor\n- Filtering capabilities\n"
 import pytest
 import tempfile
 import shutil
@@ -673,7 +673,7 @@ class TestOptionsHandlerPhase3:
         assert contracts[0].ticker == "O:SPY250929C00600000"
         assert contracts[1].ticker == "O:SPY250929P00600000"
 
-    @patch("polygon.RESTClient")
+    @patch("algo_trading_engine._internal.common.massive_request_executor.RESTClient")
     def test_get_contract_list_for_date_from_api(self, mock_rest_client, options_handler):
         """Test getting contracts from API when not in cache."""
         test_date = datetime(2021, 11, 19)
@@ -694,15 +694,15 @@ class TestOptionsHandlerPhase3:
         mock_client = Mock()
         mock_client.reference_options_contracts.return_value = mock_response
         mock_rest_client.return_value = mock_client
-        options_handler.client = mock_client
-        options_handler.api_retry_handler.fetch_with_retry = Mock(return_value=mock_response)
+        options_handler.executor.client = mock_client
+        options_handler.executor.call = Mock(return_value=mock_response)
         contracts = options_handler.get_contract_list_for_date("SPY", test_date)
         assert len(contracts) == 1
         assert contracts[0].ticker == "O:SPY250929C00600000"
         assert contracts[0].contract_type == OptionType.CALL
-        options_handler.api_retry_handler.fetch_with_retry.assert_called_once()
+        options_handler.executor.call.assert_called_once()
 
-    @patch("polygon.RESTClient")
+    @patch("algo_trading_engine._internal.common.massive_request_executor.RESTClient")
     def test_get_option_bar_from_api(self, mock_rest_client, options_handler, sample_contracts):
         """Test getting bar data from API when not in cache."""
         test_date = datetime(2021, 11, 19)
@@ -713,14 +713,14 @@ class TestOptionsHandlerPhase3:
         mock_client = Mock()
         mock_client.get_aggs.return_value = mock_bar_data
         mock_rest_client.return_value = mock_client
-        options_handler.client = mock_client
-        options_handler.api_retry_handler.fetch_with_retry = Mock(return_value=mock_bar_data)
+        options_handler.executor.client = mock_client
+        options_handler.executor.call = Mock(return_value=mock_bar_data)
         bar = options_handler.get_option_bar("SPY", contract.ticker, test_date)
         assert bar is not None
         assert bar.ticker == contract.ticker
         assert bar.close_price == Decimal("10.75")
         assert bar.volume == 1000
-        options_handler.api_retry_handler.fetch_with_retry.assert_called_once()
+        options_handler.executor.call.assert_called_once()
 
     def test_fetch_bar_from_api_hourly_returns_none_when_target_hour_absent(self, options_handler, sample_contracts):
         """Do not substitute another hour's bar when the requested hour aggregate is missing."""
@@ -730,7 +730,7 @@ class TestOptionsHandlerPhase3:
         ten_am = datetime(2021, 11, 19, 10, 0, 0, tzinfo=et)
         wrong_ts = int(ten_am.timestamp() * 1000)
         mock_bar_data = [{"o": 1.0, "h": 1.0, "l": 1.0, "c": 1.0, "v": 100, "t": wrong_ts}]
-        options_handler.api_retry_handler.fetch_with_retry = Mock(return_value=mock_bar_data)
+        options_handler.executor.call = Mock(return_value=mock_bar_data)
         result = options_handler._fetch_bar_from_api(contract.ticker, dt, 1, "hour")
         assert result is None
 
@@ -745,13 +745,13 @@ class TestOptionsHandlerPhase3:
             return int(datetime(2021, 11, 19, hour, minute, tzinfo=et).timestamp() * 1000)
 
         aggs = [Agg.from_dict({"o": 1.0, "h": 1.0, "l": 1.0, "c": 1.0, "v": 100, "vw": 1.0, "t": epoch_ms(15), "n": 1})]
-        options_handler.client = Mock()
-        options_handler.client.get_aggs.return_value = aggs
-        options_handler.api_retry_handler.fetch_with_retry = lambda fetch, _message: fetch()
+        options_handler.executor.client = Mock()
+        options_handler.executor.client.get_aggs.return_value = aggs
+        options_handler.executor.call = lambda fn: fn()
 
         result = options_handler._fetch_bar_from_api(contract.ticker, datetime(2021, 11, 19, 15, 30, 0), 1, "hour")
 
-        request = options_handler.client.get_aggs.call_args.kwargs
+        request = options_handler.executor.client.get_aggs.call_args.kwargs
         assert request["from_"] == epoch_ms(9, 30)
         assert request["to"] == epoch_ms(16)
         assert result is not None
@@ -760,14 +760,14 @@ class TestOptionsHandlerPhase3:
 
     def test_fetch_bar_from_api_hourly_rejects_tz_aware_request(self, options_handler, sample_contracts):
         """A tz-aware request time breaks the naive US/Eastern convention and is not sent to the API."""
-        options_handler.client = Mock()
-        options_handler.api_retry_handler.fetch_with_retry = lambda fetch, _message: fetch()
+        options_handler.executor.client = Mock()
+        options_handler.executor.call = lambda fn: fn()
         aware = datetime(2021, 11, 19, 15, 30, 0, tzinfo=ZoneInfo("America/Chicago"))
 
         result = options_handler._fetch_bar_from_api(sample_contracts[0].ticker, aware, 1, "hour")
 
         assert result is None
-        options_handler.client.get_aggs.assert_not_called()
+        options_handler.executor.client.get_aggs.assert_not_called()
 
     def test_convert_api_bar_to_dto_stamps_daily_bar_with_eastern_session_date(self, options_handler):
         """Polygon stamps a daily bar at midnight ET; the DTO keeps that session date in any system tz."""
@@ -804,7 +804,7 @@ class TestOptionsHandlerPhase3:
     def test_error_handling_api_failure(self, options_handler):
         """Test error handling when API fails."""
         test_date = datetime(2021, 11, 19)
-        options_handler.api_retry_handler.fetch_with_retry = Mock(side_effect=Exception("API Error"))
+        options_handler.executor.call = Mock(side_effect=Exception("API Error"))
         contracts = options_handler.get_contract_list_for_date("SPY", test_date)
         assert contracts == []
 
@@ -813,7 +813,7 @@ class TestOptionsHandlerPhase3:
         test_date = datetime(2021, 11, 19)
         mock_response = Mock()
         mock_response.results = [{"ticker": "INVALID", "underlying_ticker": "SPY"}]
-        options_handler.api_retry_handler.fetch_with_retry = Mock(return_value=mock_response)
+        options_handler.executor.call = Mock(return_value=mock_response)
         contracts = options_handler.get_contract_list_for_date("SPY", test_date)
         assert contracts == []
 
@@ -823,17 +823,17 @@ class TestOptionsHandlerPhase3:
         contract = sample_contracts[0]
         mock_response = Mock()
         mock_response.results = [{"o": 10.5, "h": 11.0, "l": 10.25, "v": 1000}]
-        options_handler.api_retry_handler.fetch_with_retry = Mock(return_value=mock_response)
+        options_handler.executor.call = Mock(return_value=mock_response)
         bar = options_handler.get_option_bar("SPY", contract.ticker, test_date)
         assert bar is None
 
     def test_rate_limiting_integration(self, options_handler):
         """Test that rate limiting is properly integrated."""
         test_date = datetime(2021, 11, 19)
-        mock_fetch_with_retry = Mock(return_value=Mock(results=[]))
-        options_handler.api_retry_handler.fetch_with_retry = mock_fetch_with_retry
+        mock_call = Mock(return_value=Mock(results=[]))
+        options_handler.executor.call = mock_call
         options_handler.get_contract_list_for_date("SPY", test_date)
-        mock_fetch_with_retry.assert_called_once()
+        mock_call.assert_called_once()
 
     def test_caching_behavior(self, options_handler):
         """Test that data is properly cached after API calls."""
@@ -852,14 +852,14 @@ class TestOptionsHandlerPhase3:
                 "additional_underlyings": None,
             }
         ]
-        options_handler.api_retry_handler.fetch_with_retry = Mock(return_value=mock_response)
+        options_handler.executor.call = Mock(return_value=mock_response)
         contracts1 = options_handler.get_contract_list_for_date("SPY", test_date)
         assert len(contracts1) == 1
-        options_handler.api_retry_handler.fetch_with_retry.reset_mock()
+        options_handler.executor.call.reset_mock()
         contracts2 = options_handler.get_contract_list_for_date("SPY", test_date)
         assert len(contracts2) == 1
         assert contracts1[0].ticker == contracts2[0].ticker
-        options_handler.api_retry_handler.fetch_with_retry.assert_not_called()
+        options_handler.executor.call.assert_not_called()
 
     def test_private_method_enforcement_still_works(self, options_handler):
         """Test that private method enforcement still works in Phase 3."""
@@ -905,12 +905,12 @@ class TestOptionsHandlerPhase3:
                 "additional_underlyings": None,
             }
         ]
-        options_handler.api_retry_handler.fetch_with_retry = Mock(return_value=mock_response)
+        options_handler.executor.call = Mock(return_value=mock_response)
         contracts = options_handler.get_contract_list_for_date("SPY", test_date, strike_range=strike_range)
         assert len(contracts) == 1
         assert contracts[0].ticker == "O:SPY250929C00450000"
         assert contracts[0].strike_price.value == 450.0
-        options_handler.api_retry_handler.fetch_with_retry.assert_called_once()
+        options_handler.executor.call.assert_called_once()
         cached_contracts = options_handler.cache_manager.load_contracts("SPY", test_date.date())
         assert len(cached_contracts) == 2
         tickers = {c.ticker for c in cached_contracts}
@@ -923,11 +923,11 @@ class TestOptionsHandlerPhase3:
         options_handler._cache_contracts("SPY", test_date, sample_contracts)
         mock_response = Mock()
         mock_response.results = []
-        options_handler.api_retry_handler.fetch_with_retry = Mock(return_value=mock_response)
+        options_handler.executor.call = Mock(return_value=mock_response)
         contracts = options_handler.get_contract_list_for_date("SPY", test_date)
         assert len(contracts) == 2
         assert contracts == sample_contracts
-        options_handler.api_retry_handler.fetch_with_retry.assert_not_called()
+        options_handler.executor.call.assert_not_called()
 
     def test_additive_caching_duplicate_handling(self, options_handler):
         """Test that additive caching properly handles duplicate contracts."""
@@ -985,7 +985,7 @@ class TestOptionsHandlerPhase3:
                 "additional_underlyings": None,
             },
         ]
-        options_handler.api_retry_handler.fetch_with_retry = Mock(return_value=mock_response)
+        options_handler.executor.call = Mock(return_value=mock_response)
         strike_range = StrikeRangeDTO(min_strike=StrikePrice(Decimal("440")), max_strike=StrikePrice(Decimal("470")))
         contracts = options_handler.get_contract_list_for_date("SPY", test_date, strike_range=strike_range)
         assert len(contracts) == 2
@@ -1182,7 +1182,7 @@ class TestOptionsHandlerPhase5Simple:
     def test_api_failure_handling(self, options_handler):
         """Test handling of API failures."""
         test_date = datetime.now()
-        with patch.object(options_handler.api_retry_handler, "fetch_with_retry", side_effect=Exception("API failure")):
+        with patch.object(options_handler.executor, "call", side_effect=Exception("API failure")):
             contracts = options_handler._fetch_contracts_from_api("SPY", test_date.date())
             assert contracts == []
 
@@ -1190,7 +1190,7 @@ class TestOptionsHandlerPhase5Simple:
         """Test handling of cache failures."""
         test_date = datetime.now()
         with patch.object(options_handler.cache_manager, "load_contracts", side_effect=Exception("Cache failure")):
-            with patch.object(options_handler.api_retry_handler, "fetch_with_retry", return_value=Mock(results=[])):
+            with patch.object(options_handler.executor, "call", return_value=Mock(results=[])):
                 contracts = options_handler.get_contract_list_for_date("SPY", test_date)
                 assert contracts == []
 
@@ -1596,7 +1596,7 @@ class TestOptionsHandlerPhase5Integration:
             api_call_count += 1
             return Mock(results=[])
 
-        with patch.object(options_handler.api_retry_handler, "fetch_with_retry") as mock_retry:
+        with patch.object(options_handler.executor, "call") as mock_retry:
             mock_retry.side_effect = mock_fetch_func
             for _ in range(3):
                 options_handler._fetch_contracts_from_api("SPY", test_date)
@@ -1691,22 +1691,16 @@ class TestOptionsHandlerErrorHandling:
 
     def test_api_failure_handling(self, options_handler):
         """Test handling of API failures."""
-        with patch.object(options_handler.api_retry_handler, "fetch_with_retry", side_effect=Exception("API timeout")):
+        with patch.object(options_handler.executor, "call", side_effect=Exception("API timeout")):
             contracts = options_handler._fetch_contracts_from_api("SPY", date.today())
             assert contracts == []
-        with patch.object(
-            options_handler.api_retry_handler, "fetch_with_retry", side_effect=Exception("Rate limit exceeded")
-        ):
+        with patch.object(options_handler.executor, "call", side_effect=Exception("Rate limit exceeded")):
             contracts = options_handler._fetch_contracts_from_api("SPY", date.today())
             assert contracts == []
-        with patch.object(
-            options_handler.api_retry_handler, "fetch_with_retry", side_effect=Exception("Authentication failed")
-        ):
+        with patch.object(options_handler.executor, "call", side_effect=Exception("Authentication failed")):
             contracts = options_handler._fetch_contracts_from_api("SPY", date.today())
             assert contracts == []
-        with patch.object(
-            options_handler.api_retry_handler, "fetch_with_retry", side_effect=Exception("Network error")
-        ):
+        with patch.object(options_handler.executor, "call", side_effect=Exception("Network error")):
             contracts = options_handler._fetch_contracts_from_api("SPY", date.today())
             assert contracts == []
 
@@ -1735,9 +1729,7 @@ class TestOptionsHandlerErrorHandling:
             {"ticker": "test", "strike_price": 100, "expiration_date": "invalid_date"},
         ]
         for invalid_data in invalid_contract_data:
-            with patch.object(
-                options_handler.api_retry_handler, "fetch_with_retry", return_value=Mock(results=invalid_data)
-            ):
+            with patch.object(options_handler.executor, "call", return_value=Mock(results=invalid_data)):
                 contracts = options_handler._fetch_contracts_from_api("SPY", date.today())
                 assert isinstance(contracts, list)
         invalid_bar_data = [
@@ -1753,8 +1745,8 @@ class TestOptionsHandlerErrorHandling:
         ]
         for invalid_data in invalid_bar_data:
             with patch.object(
-                options_handler.api_retry_handler,
-                "fetch_with_retry",
+                options_handler.executor,
+                "call",
                 return_value=Mock(results=[invalid_data] if invalid_data else []),
             ):
                 bar = options_handler._fetch_bar_from_api("test_ticker", date.today(), 1, "day")
@@ -1808,9 +1800,7 @@ class TestOptionsHandlerErrorHandling:
         def worker(worker_id):
             try:
                 if worker_id % 2 == 0:
-                    with patch.object(
-                        options_handler.api_retry_handler, "fetch_with_retry", side_effect=Exception("API failure")
-                    ):
+                    with patch.object(options_handler.executor, "call", side_effect=Exception("API failure")):
                         with patch.object(options_handler.cache_manager, "load_contracts", return_value=[]):
                             contracts = options_handler.get_contract_list_for_date("SPY", datetime.now())
                             results.put((worker_id, len(contracts)))
@@ -1840,16 +1830,14 @@ class TestOptionsHandlerErrorHandling:
             with patch.object(
                 options_handler.cache_manager, "save_contracts", side_effect=Exception("Cache write failure")
             ):
-                with patch.object(options_handler.api_retry_handler, "fetch_with_retry", return_value=Mock(results=[])):
+                with patch.object(options_handler.executor, "call", return_value=Mock(results=[])):
                     contracts = options_handler.get_contract_list_for_date("SPY", datetime.now())
                     assert contracts == []
-        with patch.object(options_handler.api_retry_handler, "fetch_with_retry", side_effect=Exception("API failure")):
+        with patch.object(options_handler.executor, "call", side_effect=Exception("API failure")):
             contracts = options_handler.get_contract_list_for_date("SPY", datetime.now())
             assert contracts == []
         with patch.object(options_handler.cache_manager, "load_contracts", return_value=[]):
-            with patch.object(
-                options_handler.api_retry_handler, "fetch_with_retry", side_effect=Exception("API failure")
-            ):
+            with patch.object(options_handler.executor, "call", side_effect=Exception("API failure")):
                 contracts = options_handler.get_contract_list_for_date("SPY", datetime.now())
                 assert contracts == []
 
@@ -1878,7 +1866,7 @@ class TestOptionsHandlerErrorHandling:
 
     def test_recovery_from_errors(self, options_handler):
         """Test recovery from various error conditions."""
-        with patch.object(options_handler.api_retry_handler, "fetch_with_retry", side_effect=Exception("API failure")):
+        with patch.object(options_handler.executor, "call", side_effect=Exception("API failure")):
             contracts1 = options_handler.get_contract_list_for_date("SPY", datetime.now())
             assert contracts1 == []
         with patch.object(options_handler.cache_manager, "load_contracts", return_value=[]):
