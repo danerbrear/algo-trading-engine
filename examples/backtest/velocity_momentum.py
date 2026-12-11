@@ -26,8 +26,8 @@ def main():
     # Create configuration
     config = BacktestConfig(
         initial_capital=3000,
-        start_date=datetime(2025, 1, 2),
-        end_date=datetime(2026, 4, 30),
+        start_date=datetime(2025, 10, 2),
+        end_date=datetime(2026, 10, 30),
         max_position_size=0.20,
         strategy_type="velocity_momentum",  # Built-in strategy name
         api_key=polygon_api_key,

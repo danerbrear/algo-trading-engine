@@ -7,19 +7,23 @@ in features/improved_data_fetching.md Phase 2.
 
 import inspect
 import os
+from concurrent.futures import Future
 from datetime import datetime, date, timedelta
 from typing import Dict, List, Optional
 from decimal import Decimal
 from dotenv import load_dotenv
-from polygon import RESTClient
 
 from algo_trading_engine._internal.common.cache.options_cache_manager import OptionsCacheManager
+from algo_trading_engine._internal.common.massive_request_executor import (
+    MassiveRequestExecutor,
+    OptionsBasicPlan,
+    OptionsStarterPlan,
+)
 from algo_trading_engine._internal.util.market_clock import from_epoch_ms, market_now, to_epoch_ms
 from algo_trading_engine._internal.util.date_formats import DateFormats
 from algo_trading_engine.dto import OptionContractDTO, OptionBarDTO, StrikeRangeDTO, ExpirationRangeDTO, OptionsChainDTO
 from algo_trading_engine.vo import StrikePrice, ExpirationDate
 from algo_trading_engine.enums import BarTimeInterval, OptionType
-from algo_trading_engine._internal.ml_models.api_retry_handler import APIRetryHandler
 from algo_trading_engine._internal.common.progress_tracker import progress_print
 from algo_trading_engine.logging import get_logger
 
@@ -65,9 +69,8 @@ class OptionsHandler:
 
         self.cache_manager = OptionsCacheManager(cache_dir, create_dirs=use_cache)
 
-        # Initialize API client and retry handler
-        self.client = RESTClient(self.api_key)
-        self.api_retry_handler = APIRetryHandler(use_rate_limit=use_free_tier)
+        plan = OptionsBasicPlan() if use_free_tier else OptionsStarterPlan()
+        self.executor = MassiveRequestExecutor(self.api_key, plan)
 
     def __getattribute__(self, name):
         """
@@ -165,7 +168,7 @@ class OptionsHandler:
         try:
             cached_contracts = self.cache_manager.load_contracts(underlying, date_obj)
         except Exception as e:
-            print(f"⚠️  Cache loading failed for {underlying} on {date_obj}: {e}. Falling back to API...")
+            get_logger().warning(f"Cache loading failed for {underlying} on {date_obj}: {e}. Falling back to API...")
             cached_contracts = None
 
         if cached_contracts:
@@ -199,7 +202,9 @@ class OptionsHandler:
             try:
                 self._cache_contracts(underlying, date, all_contracts)
             except Exception as e:
-                print(f"⚠️  Cache saving failed for {underlying} on {date_obj}: {e}. Continuing without caching...")
+                get_logger().warning(
+                    f"Cache saving failed for {underlying} on {date_obj}: {e}. Continuing without caching..."
+                )
 
             # Apply filters to merged contracts before returning
             filtered_all = self._apply_contract_filters(all_contracts, strike_range, expiration_range, date_obj)
@@ -212,6 +217,18 @@ class OptionsHandler:
 
         # If no API contracts, return what we have from cache
         return filtered_cached
+
+    def get_contract_list_for_date_async(
+        self,
+        symbol: str,
+        date: datetime,
+        strike_range: Optional[StrikeRangeDTO] = None,
+        expiration_range: Optional[ExpirationRangeDTO] = None,
+    ) -> Future[List[OptionContractDTO]]:
+        """Schedule ``get_contract_list_for_date`` on the request pool and return immediately."""
+        return self.executor.submit(
+            lambda: self.get_contract_list_for_date(symbol, date, strike_range, expiration_range)
+        )
 
     def get_option_bar(
         self,
@@ -247,7 +264,7 @@ class OptionsHandler:
         try:
             cached_bar = self.cache_manager.load_bar(underlying, date, ticker, timespan.value)
         except Exception as e:
-            print(f"⚠️  Cache loading failed for {ticker} on {date_obj}: {e}. Falling back to API...")
+            get_logger().warning(f"Cache loading failed for {ticker} on {date_obj}: {e}. Falling back to API...")
             cached_bar = None
 
         if cached_bar:
@@ -263,11 +280,24 @@ class OptionsHandler:
             try:
                 self._cache_bar(underlying, date, ticker, bar, timespan)
             except Exception as e:
-                print(f"⚠️  Cache saving failed for {ticker} on {date_obj}: {e}. Continuing without caching...")
+                get_logger().warning(
+                    f"Cache saving failed for {ticker} on {date_obj}: {e}. Continuing without caching..."
+                )
             return bar
 
         progress_print(f"⚠️  No bar data received from API for {ticker} on {date_obj}")
         return None
+
+    def get_option_bar_async(
+        self,
+        symbol: str,
+        ticker: str,
+        date: datetime,
+        multiplier: Optional[int] = 1,
+        timespan: Optional[BarTimeInterval] = BarTimeInterval.DAY,
+    ) -> Future[Optional[OptionBarDTO]]:
+        """Schedule ``get_option_bar`` on the request pool and return immediately."""
+        return self.executor.submit(lambda: self.get_option_bar(symbol, ticker, date, multiplier, timespan))
 
     def get_option_snapshot(self, symbol: str, ticker: str) -> Optional[OptionBarDTO]:
         """
@@ -298,6 +328,10 @@ class OptionsHandler:
         progress_print(f"⚠️  No snapshot data received for {ticker}")
         return None
 
+    def get_option_snapshot_async(self, symbol: str, ticker: str) -> Future[Optional[OptionBarDTO]]:
+        """Schedule ``get_option_snapshot`` on the request pool and return immediately."""
+        return self.executor.submit(lambda: self.get_option_snapshot(symbol, ticker))
+
     def get_options_chain(
         self,
         symbol: str,
@@ -325,16 +359,49 @@ class OptionsHandler:
         """
         underlying = self._normalize_symbol(symbol)
         date_obj = date.date() if isinstance(date, datetime) else date
+        bar_timespan = timespan if timespan is not None else BarTimeInterval.DAY
+        bar_multiplier = 1 if multiplier is None else multiplier
 
         # Get contracts
         contracts = self.get_contract_list_for_date(underlying, date, strike_range, expiration_range)
 
-        # Get bars for all contracts
-        bars = {}
+        timespan_str = bar_timespan.value
+        dt = date if isinstance(date, datetime) else datetime.combine(date, datetime.min.time())
+        bars: Dict[str, OptionBarDTO] = {}
+        cache_misses: List[OptionContractDTO] = []
+
         for contract in contracts:
-            bar = self.get_option_bar(underlying, contract.ticker, date, multiplier=multiplier, timespan=timespan)
-            if bar:
-                bars[contract.ticker] = bar
+            cached_bar = None
+            try:
+                cached_bar = self.cache_manager.load_bar(underlying, date, contract.ticker, timespan_str)
+            except Exception as e:
+                get_logger().warning(
+                    f"Cache loading failed for {contract.ticker} on {date_obj}: {e}. Falling back to API..."
+                )
+            if cached_bar:
+                bars[contract.ticker] = cached_bar
+            else:
+                cache_misses.append(contract)
+
+        if cache_misses:
+            progress_print(
+                f"🔄 Fetching {len(cache_misses)} bars from API for {underlying} on {date_obj} "
+                f"({len(bars)} from cache)..."
+            )
+
+            def fetch_bar_for_contract(contract: OptionContractDTO) -> Optional[OptionBarDTO]:
+                return self._fetch_bar_from_api(contract.ticker, dt, bar_multiplier, timespan_str)
+
+            fetched_bars = self.executor.map(fetch_bar_for_contract, cache_misses)
+            for contract, bar in zip(cache_misses, fetched_bars):
+                if bar:
+                    try:
+                        self._cache_bar(underlying, date, contract.ticker, bar, bar_timespan)
+                    except Exception as e:
+                        get_logger().warning(
+                            f"Cache saving failed for {contract.ticker} on {date_obj}: {e}. Continuing..."
+                        )
+                    bars[contract.ticker] = bar
 
         return OptionsChainDTO(
             underlying_symbol=underlying,
@@ -439,7 +506,7 @@ class OptionsHandler:
         try:
             self.cache_manager.save_contracts(symbol, date_obj, contracts)
         except Exception as e:
-            print(f"⚠️  Cache saving failed for {symbol} on {date_obj}: {e}. Continuing without caching...")
+            get_logger().warning(f"Cache saving failed for {symbol} on {date_obj}: {e}. Continuing without caching...")
 
     def _cache_bar(
         self,
@@ -461,7 +528,7 @@ class OptionsHandler:
             self.cache_manager.save_bar(symbol, date, ticker, bar, timespan.value)
         except Exception as e:
             date_obj = date.date() if isinstance(date, datetime) else date
-            print(f"⚠️  Cache saving failed for {ticker} on {date_obj}: {e}. Continuing without caching...")
+            get_logger().warning(f"Cache saving failed for {ticker} on {date_obj}: {e}. Continuing without caching...")
 
     def _get_cache_stats(self, symbol: str, date: datetime) -> Dict[str, int]:
         """
@@ -533,7 +600,7 @@ class OptionsHandler:
                 params = self._options_contract_query_params(date_obj, strike_range, expiration_range)
 
                 # Use the list options contracts API with date filtering
-                contracts_response = self.client.list_options_contracts(
+                contracts_response = self.executor.client.list_options_contracts(
                     underlying_ticker=symbol,
                     as_of=date_obj.strftime(DateFormats.ISO_DATE),
                     expired=False,
@@ -542,9 +609,7 @@ class OptionsHandler:
                 )
                 return contracts_response
 
-            response = self.api_retry_handler.fetch_with_retry(
-                fetch_func, f"Failed to fetch contracts for {symbol} on {date_obj}"
-            )
+            response = self.executor.call(fetch_func)
 
             if not response:
                 progress_print(f"⚠️  No contracts data received from API for {symbol} on {date_obj}")
@@ -558,7 +623,8 @@ class OptionsHandler:
                     if contract_dto:
                         contracts.append(contract_dto)
                 except Exception as e:
-                    progress_print(f"⚠️  Error converting contract {contract_data.get('ticker', 'unknown')}: {e}")
+                    ticker_label = getattr(contract_data, "ticker", None) or "unknown"
+                    progress_print(f"⚠️  Error converting contract {ticker_label}: {e}")
                     continue
 
             progress_print(f"✅ Fetched {len(contracts)} contracts from API for {symbol} on {date_obj}")
@@ -616,14 +682,12 @@ class OptionsHandler:
                     "limit": limit_val,
                 }
                 get_logger().debug(f"Polygon get_aggs request params: {aggs_params}")
-                bars_response = self.client.get_aggs(**aggs_params)
+                bars_response = self.executor.client.get_aggs(**aggs_params)
                 bars_list = list(bars_response)
                 progress_print(f"✅ Fetched {len(bars_list)} bars from API for {ticker} on {dt.date()}")
                 return bars_list
 
-            response = self.api_retry_handler.fetch_with_retry(
-                fetch_func, f"Error fetching bar data for {ticker} on {dt.date()}"
-            )
+            response = self.executor.call(fetch_func)
 
             if not response or len(response) == 0:
                 progress_print(f"⚠️  No bar data received from API for {ticker} on {dt.date()}")
@@ -669,12 +733,9 @@ class OptionsHandler:
         try:
 
             def fetch_func():
-                return self.client.get_snapshot_option(symbol, ticker)
+                return self.executor.client.get_snapshot_option(symbol, ticker)
 
-            return self.api_retry_handler.fetch_with_retry(
-                fetch_func,
-                f"Error fetching snapshot for {ticker}",
-            )
+            return self.executor.call(fetch_func)
         except Exception as e:
             progress_print(f"❌ Error fetching snapshot for {ticker}: {e}")
             return None
