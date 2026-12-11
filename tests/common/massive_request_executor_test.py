@@ -1,5 +1,6 @@
 """Tests for MassiveRequestExecutor and plan-based rate limiting."""
 
+import threading
 from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import Mock, patch
 
@@ -75,6 +76,65 @@ class TestMassiveRequestExecutor:
 
         def nested():
             return executor.call(lambda: "inline")
+
+        try:
+            assert pool.submit(nested).result() == "inline"
+        finally:
+            pool.shutdown(wait=True)
+            executor.close()
+
+    def test_submit_returns_before_work_finishes(self, _mock_rest_client):
+        executor = MassiveRequestExecutor("test-key", OptionsStarterPlan())
+        started = threading.Event()
+        release = threading.Event()
+
+        def slow_work():
+            started.set()
+            release.wait(timeout=5)
+            return "done"
+
+        try:
+            future = executor.submit(slow_work)
+            assert started.wait(timeout=2)
+            assert not future.done()
+            release.set()
+            assert future.result(timeout=2) == "done"
+        finally:
+            executor.close()
+
+    def test_submit_allows_overlapping_work_on_starter_plan(self, _mock_rest_client):
+        executor = MassiveRequestExecutor("test-key", OptionsStarterPlan())
+        in_flight = 0
+        max_seen = 0
+        lock = threading.Lock()
+        barrier = threading.Barrier(2)
+
+        def overlapping_work(value: int) -> int:
+            nonlocal in_flight, max_seen
+            with lock:
+                in_flight += 1
+                max_seen = max(max_seen, in_flight)
+            barrier.wait(timeout=2)
+            with lock:
+                in_flight -= 1
+            return value
+
+        try:
+            future_a = executor.submit(lambda: overlapping_work(1))
+            future_b = executor.submit(lambda: overlapping_work(2))
+            assert future_a.result(timeout=5) == 1
+            assert future_b.result(timeout=5) == 2
+            assert max_seen >= 2
+        finally:
+            executor.close()
+
+    def test_submit_from_pool_thread_runs_inline(self, _mock_rest_client):
+        executor = MassiveRequestExecutor("test-key", OptionsStarterPlan())
+        pool = ThreadPoolExecutor(max_workers=1)
+
+        def nested():
+            future = executor.submit(lambda: "inline")
+            return future.result()
 
         try:
             assert pool.submit(nested).result() == "inline"

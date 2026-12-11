@@ -399,6 +399,20 @@ class TestOptionsHandler:
         bar = options_handler.get_option_bar("SPY", contract.ticker, test_date)
         assert bar is None
 
+    def test_get_option_bar_async_returns_future_matching_get_option_bar(self, options_handler):
+        """get_option_bar_async schedules get_option_bar and returns the same result."""
+        test_date = datetime(2021, 11, 19)
+        ticker = "O:SPY211119C00045000"
+        expected = Mock(spec=OptionBarDTO)
+
+        with patch.object(options_handler, "get_option_bar", return_value=expected) as mock_get:
+            direct = options_handler.get_option_bar("SPY", ticker, test_date)
+            future = options_handler.get_option_bar_async("SPY", ticker, test_date)
+
+        assert direct is expected
+        assert future.result() is expected
+        assert mock_get.call_count == 2
+
     def test_cache_stats(self, options_handler, sample_contracts):
         """Test getting cache statistics."""
         test_date = datetime(2021, 11, 19)

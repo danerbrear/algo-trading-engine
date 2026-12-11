@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import threading
 from abc import ABC, abstractmethod
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 from typing import Callable, Iterable, List, Optional, TypeVar
 
 from massive import RESTClient
@@ -70,10 +70,15 @@ class MassiveRequestExecutor:
             thread_name_prefix="massive-req",
         )
 
-    def call(self, fn: Callable[[], R]) -> R:
-        """Execute one API call, applying the plan limiter and avoiding pool deadlock."""
+    def submit(self, fn: Callable[[], R]) -> Future[R]:
+        """Schedule one API call on the pool without waiting for the result."""
         if self._in_pool_thread():
-            return self._run_with_permit(fn)
+            future: Future[R] = Future()
+            try:
+                future.set_result(self._run_with_permit(fn))
+            except Exception as exc:
+                future.set_exception(exc)
+            return future
 
         def task() -> R:
             self._pool_local.in_executor = True
@@ -82,7 +87,11 @@ class MassiveRequestExecutor:
             finally:
                 self._pool_local.in_executor = False
 
-        return self._executor.submit(task).result()
+        return self._executor.submit(task)
+
+    def call(self, fn: Callable[[], R]) -> R:
+        """Execute one API call, applying the plan limiter and avoiding pool deadlock."""
+        return self.submit(fn).result()
 
     def map(self, fn: Callable[[T], R], items: Iterable[T]) -> List[R]:
         """Execute fn for each item in parallel (or serialized on Basic), preserving order."""
