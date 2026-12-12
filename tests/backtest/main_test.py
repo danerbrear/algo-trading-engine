@@ -25,9 +25,8 @@ class MockStrategy(Strategy):
 
     universe_set = ["SPY"]
 
-    def __init__(self, options_handler=None):
+    def __init__(self):
         super().__init__()
-        self.options_handler = options_handler
         dates = pd.date_range("2024-01-01", periods=3)
         load_strategy_frame(
             self,

@@ -44,7 +44,6 @@ class TestPhase2Integration:
             get_options_chain=self.get_options_chain,
             lstm_model=self.mock_lstm_model,
             lstm_scaler=self.mock_lstm_scaler,
-            options_handler=self.mock_options_handler,  # Still needed for LSTMModel
         )
         load_strategy_frame(
             self.strategy,

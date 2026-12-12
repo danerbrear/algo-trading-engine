@@ -37,7 +37,6 @@ class CreditSpreadStrategy(Strategy):
         get_options_chain: Optional[Callable],
         lstm_model,
         lstm_scaler,
-        options_handler=None,
     ):
         super().__init__(stop_loss=0.6)
         self.lstm_model = lstm_model
@@ -49,17 +48,13 @@ class CreditSpreadStrategy(Strategy):
             self.get_option_bar = get_option_bar
         if get_options_chain is not None:
             self.get_options_chain = get_options_chain
-        # Store options_handler for LSTMModel compatibility (temporary bridge)
-        self._options_handler = options_handler
 
         self.error_count = 0
 
     def on_universe_load_complete(self) -> PostLoadCallback:
         def post_load(symbol: str, data: pd.DataFrame) -> pd.DataFrame:
             enriched = prepare_credit_spread_backtest_data(data, symbol)
-            if self._options_handler is None:
-                raise ValueError("options_handler is required for LSTMModel compatibility")
-            with_features = LSTMModel.calculate_option_features(enriched, self._options_handler, symbol)
+            with_features = LSTMModel.calculate_option_features(enriched, self, symbol)
             return LSTMModel.calculate_option_signals(with_features)
 
         return post_load
@@ -259,11 +254,6 @@ class CreditSpreadStrategy(Strategy):
         total_rejected = 0
 
         print(f"   🔍 Evaluating spreads for {strategy_type.value} strategy...")
-
-        # Get available expirations from options handler using new API
-        if not self._options_handler:
-            print("   ⚠️  No options handler available")
-            raise ValueError("No options handler available")
 
         # Get available expiration dates using get_contract_list_for_date with ExpirationRangeDTO
         try:

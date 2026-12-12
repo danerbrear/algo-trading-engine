@@ -31,7 +31,6 @@ class StrategyBuilder(ABC):
         get_options_chain: Callable,
         get_current_volumes_for_position: Optional[Callable] = None,
         compute_exit_price: Optional[Callable] = None,
-        options_handler=None,
     ) -> "StrategyBuilder":
         """Set the options callables (methods from OptionsHandler as callables)"""
 
@@ -62,7 +61,6 @@ class CreditSpreadStrategyBuilder(StrategyBuilder):
         self._get_contract_list_for_date = None
         self._get_option_bar = None
         self._get_options_chain = None
-        self._options_handler = None
         self._stop_loss = 0.6
         self._profit_target = None
 
@@ -86,7 +84,6 @@ class CreditSpreadStrategyBuilder(StrategyBuilder):
         get_options_chain: Callable,
         get_current_volumes_for_position: Optional[Callable] = None,
         compute_exit_price: Optional[Callable] = None,
-        options_handler=None,
     ) -> "StrategyBuilder":
         """Set the options callables (methods from OptionsHandler as callables)
 
@@ -98,7 +95,6 @@ class CreditSpreadStrategyBuilder(StrategyBuilder):
         self._get_options_chain = get_options_chain
         self._get_current_volumes_for_position = get_current_volumes_for_position
         self._compute_exit_price = compute_exit_price
-        self._options_handler = options_handler
         return self
 
     def set_stop_loss(self, stop_loss: float) -> "StrategyBuilder":
@@ -131,7 +127,6 @@ class CreditSpreadStrategyBuilder(StrategyBuilder):
             get_options_chain=self._get_options_chain,
             lstm_model=self._lstm_model,
             lstm_scaler=self._lstm_scaler,
-            options_handler=self._options_handler,
         )
 
         if self._profit_target:
@@ -164,7 +159,6 @@ class VelocitySignalMomentumStrategyBuilder(StrategyBuilder):
         get_options_chain: Callable,
         get_current_volumes_for_position: Optional[Callable] = None,
         compute_exit_price: Optional[Callable] = None,
-        options_handler=None,
     ) -> "StrategyBuilder":
         """Set the options callables (methods from OptionsHandler as callables)
 
@@ -267,7 +261,6 @@ def create_strategy_from_args(strategy_name: str, **kwargs):
             - get_options_chain: Callable for getting options chain
             - get_current_volumes_for_position: Callable for getting current volumes for position
             - compute_exit_price: Callable for computing exit price for position
-            - options_handler: Optional, OptionsHandler instance (needed for CreditSpreadStrategy with LSTM)
             - stop_loss: Optional
             - profit_target: Optional
 
@@ -285,9 +278,6 @@ def create_strategy_from_args(strategy_name: str, **kwargs):
                 kwargs["get_options_chain"],
                 kwargs.get("get_current_volumes_for_position"),  # Optional: injected from engine
                 kwargs.get("compute_exit_price"),  # Optional: injected from engine
-                kwargs.get(
-                    "options_handler"
-                ),  # Backward compatibility: if strategy still uses options_handler, inject it
             )
         if "symbol" in kwargs:
             builder.set_symbol(kwargs["symbol"])

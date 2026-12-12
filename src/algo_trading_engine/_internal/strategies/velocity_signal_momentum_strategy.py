@@ -448,7 +448,6 @@ class VelocitySignalMomentumStrategy(Strategy):
         try:
             get_logger().info("🔍 Fetching expirations from options_retriever for 5-10 day window...")
 
-            # Use new_options_handler to get available expirations
             expiration_range = ExpirationRangeDTO(min_days=5, max_days=10)
 
             # Get contracts for the date (already filtered by expiration range)

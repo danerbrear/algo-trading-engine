@@ -512,12 +512,12 @@ class LSTMModel:
     ) -> pd.DataFrame:
         """Calculate option-related features with multi-strike data for strategy modeling
 
-        This method uses the options_handler to fetch options chain data and extracts
-        relevant features for LSTM training.
+        This method uses ``get_contract_list_for_date`` and ``get_option_bar`` on
+        ``options_handler`` to fetch options data and extract features for LSTM training.
 
         Args:
             data: pd.DataFrame with market data
-            options_handler: OptionsHandler instance for fetching options data
+            options_handler: Object exposing ``get_contract_list_for_date`` and ``get_option_bar``
             symbol: Underlying ticker
             min_dte: Minimum days to expiration (default: 24)
             max_dte: Maximum days to expiration (default: 36)

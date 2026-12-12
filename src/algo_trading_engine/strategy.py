@@ -99,7 +99,6 @@ class Strategy(ABC):
     universe_set: UniverseSet
 
     # Callables for options trading strategies. Default to a raising stub until injected.
-    # Callable[..., Any] matches keyword calls and injected handlers without changing the stub.
     get_contract_list_for_date: Callable[..., Any] = _NotImplementedCallback()
     get_option_bar: Callable[..., Any] = _NotImplementedCallback()
     get_rt_option_bar: Callable[..., Any] = _NotImplementedCallback()

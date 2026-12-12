@@ -193,7 +193,6 @@ class TestCreditSpreadStrategyEnhancements:
             get_options_chain=self.get_options_chain,
             lstm_model=self.lstm_model,
             lstm_scaler=self.lstm_scaler,
-            options_handler=self.options_handler,
         )
         dates = pd.date_range(start="2024-01-01", periods=100, freq="D")
         self.sample_data = pd.DataFrame(

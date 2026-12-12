@@ -243,7 +243,6 @@ class PaperTradingEngine(TradingEngine):
                 get_options_chain=get_options_chain,
                 get_current_volumes_for_position=cls.get_current_volumes_for_position,
                 compute_exit_price=cls.compute_exit_price,
-                options_handler=options_handler,
                 stop_loss=config.stop_loss,
                 profit_target=config.profit_target,
             )
