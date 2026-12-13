@@ -1,7 +1,7 @@
 import yfinance as yf
 import pandas as pd
 import numpy as np
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import ClassVar, Dict, Optional
 
@@ -18,6 +18,12 @@ from algo_trading_engine._internal.util.market_clock import (
 from algo_trading_engine.logging import get_logger
 from algo_trading_engine.vo import TreasuryRates
 from algo_trading_engine.enums import BarTimeInterval
+
+IRX_SYMBOL = "^IRX"
+TNX_SYMBOL = "^TNX"
+TREASURY_RATE_SUFFIX = "_treasury_rates"
+YF_YIELD_INDEX_SCALE = 1000.0
+TREASURY_CLOSEST_MAX_DAYS = 7
 
 
 class DataRetriever:
@@ -41,23 +47,54 @@ class DataRetriever:
 
     def load_treasury_rates(self, start_date: datetime, end_date: Optional[datetime] = None) -> Optional[TreasuryRates]:
         """
-        Load treasury rates from cache for the specified date range.
+        Load treasury rates for sessions between ``start_date`` and ``end_date`` (inclusive).
+
+        Each cache file is one resolved span, ``{start}_{end}_treasury_rates.pkl``. A later load
+        inside that span does not call Yahoo, including calendar days with no session.
 
         Returns:
             TreasuryRates when data is found, otherwise None
         """
         if end_date is None:
             end_date = start_date
+        if end_date.date() < start_date.date():
+            raise ValueError("end_date must be on or after start_date")
 
-        get_logger().info(f"Loading treasury rates for date range: {start_date.date()} to {end_date.date()}")
+        start_day = start_date.date()
+        end_day = end_date.date()
+        get_logger().info(f"Loading treasury rates for date range: {start_day} to {end_day}")
 
-        treasury_data = self.cache_manager.load_date_from_cache(start_date, "_treasury_rates", "treasury", "rates")
+        spans = self._iter_treasury_spans()
+        gaps = self._uncovered_treasury_gaps(start_day, end_day, spans)
+        fetched_parts: list[pd.DataFrame] = []
+        fetch_failed = False
+        for gap_start, gap_end in gaps:
+            get_logger().info(f"Fetching treasury rates from {gap_start} to {gap_end}")
+            fetched = self._fetch_treasury_rates(
+                datetime(gap_start.year, gap_start.month, gap_start.day),
+                datetime(gap_end.year, gap_end.month, gap_end.day),
+            )
+            if fetched is None:
+                fetch_failed = True
+                continue
+            if not fetched.empty:
+                fetched_parts.append(fetched)
 
-        if treasury_data is not None:
-            get_logger().info(f"Loaded treasury rates for {start_date.date()}")
-            return TreasuryRates(treasury_data)
+        cached = self._rates_inside_request(spans, start_date, end_date)
+        parts = cached + fetched_parts
+        if not parts:
+            return self._find_closest_treasury_data(start_date)
 
-        return self._find_closest_treasury_data(start_date)
+        combined_df: pd.DataFrame = pd.concat(parts).sort_index()
+        combined_df = combined_df.loc[~combined_df.index.duplicated(keep="last")]
+        if combined_df.empty:
+            return self._find_closest_treasury_data(start_date)
+
+        if gaps and not fetch_failed and self.use_cache:
+            self._save_treasury_span(start_date, end_date, combined_df)
+
+        get_logger().info(f"Loaded {len(combined_df)} treasury rate sessions")
+        return TreasuryRates(combined_df)
 
     def fetch_data_for_period(
         self,
@@ -288,38 +325,154 @@ class DataRetriever:
         }
         return interval_dir_map[bar_interval]
 
-    def _find_closest_treasury_data(self, target_date: datetime) -> Optional[TreasuryRates]:
-        treasury_dir = self.cache_manager.get_cache_dir("treasury", "rates")
-        available_files = list(treasury_dir.glob("*_treasury_rates.pkl"))
+    def _fetch_treasury_closes(self, symbol: str, start_date: datetime, end_date: datetime) -> pd.Series:
+        start_ts = pd.Timestamp(start_date.date())
+        end_inclusive = self._effective_end_inclusive(end_date.strftime(DateFormats.ISO_DATE))
+        yf_end = self._yfinance_end_exclusive(end_inclusive)
+        ticker = yf.Ticker(symbol)
+        data = ticker.history(start=start_ts, end=yf_end, interval="1d")
+        if data.empty:
+            return pd.Series(dtype=float)
+        data.index = self._provider_index_to_market(data.index, BarTimeInterval.DAY)
+        closes = data["Close"] / YF_YIELD_INDEX_SCALE
+        return closes.loc[(closes.index >= start_ts) & (closes.index <= end_inclusive)]
 
-        if not available_files:
+    def _fetch_treasury_rates(self, start_date: datetime, end_date: datetime) -> Optional[pd.DataFrame]:
+        """Return sessions for the span. ``None`` means the Yahoo call failed."""
+        try:
+            irx = self._fetch_treasury_closes(IRX_SYMBOL, start_date, end_date)
+            tnx = self._fetch_treasury_closes(TNX_SYMBOL, start_date, end_date)
+        except Exception as exc:
+            get_logger().warning(f"Failed to fetch treasury rates from Yahoo Finance: {exc}")
+            return None
+        if irx.empty and tnx.empty:
+            return pd.DataFrame(columns=pd.Index(["IRX_1Y", "TNX_10Y"]))
+        if irx.empty or tnx.empty:
+            get_logger().warning("Yahoo returned only one of ^IRX and ^TNX; not caching this span")
+            return None
+        return pd.DataFrame({"IRX_1Y": irx, "TNX_10Y": tnx}).dropna(how="any")
+
+    @staticmethod
+    def _treasury_span_filename(start_day: date, end_day: date) -> str:
+        start_label = start_day.strftime(DateFormats.CACHE_DATE)
+        end_label = end_day.strftime(DateFormats.CACHE_DATE)
+        return f"{start_label}_{end_label}{TREASURY_RATE_SUFFIX}.pkl"
+
+    def _iter_treasury_spans(self) -> list[tuple[date, date, Path]]:
+        treasury_dir = self.cache_manager.get_cache_dir("treasury", "rates")
+        spans: list[tuple[date, date, Path]] = []
+        if not treasury_dir.exists():
+            return spans
+        for file_path in treasury_dir.glob(f"*{TREASURY_RATE_SUFFIX}.pkl"):
+            parsed = self._parse_treasury_span_name(file_path.name)
+            if parsed is None:
+                continue
+            spans.append((parsed[0], parsed[1], file_path))
+        spans.sort(key=lambda span: (span[0], span[1]))
+        return spans
+
+    @staticmethod
+    def _parse_treasury_span_name(filename: str) -> Optional[tuple[date, date]]:
+        stem = filename[: -len(".pkl")] if filename.endswith(".pkl") else filename
+        suffix = TREASURY_RATE_SUFFIX.lstrip("_")
+        parts = stem.split("_")
+        if len(parts) != 4 or parts[2] != suffix.split("_")[0] or parts[3] != suffix.split("_")[1]:
+            return None
+        try:
+            start_day = datetime.strptime(parts[0], DateFormats.CACHE_DATE).date()
+            end_day = datetime.strptime(parts[1], DateFormats.CACHE_DATE).date()
+        except ValueError:
+            return None
+        if end_day < start_day:
+            return None
+        return start_day, end_day
+
+    def _read_treasury_span(self, file_path: Path) -> Optional[pd.DataFrame]:
+        frame = self.cache_manager.load_from_cache(file_path.name, "treasury", "rates")
+        if not isinstance(frame, pd.DataFrame) or frame.empty:
+            return None
+        return frame
+
+    def _save_treasury_span(self, start_date: datetime, end_date: datetime, frame: pd.DataFrame) -> None:
+        filename = self._treasury_span_filename(start_date.date(), end_date.date())
+        self.cache_manager.save_to_cache(frame, filename, "treasury", "rates")
+        get_logger().info(f"Cached treasury rates for {start_date.date()} to {end_date.date()}")
+
+    def _slice_treasury_frame(self, frame: pd.DataFrame, start_date: datetime, end_date: datetime) -> pd.DataFrame:
+        start_ts = pd.Timestamp(start_date.date())
+        end_inclusive = self._effective_end_inclusive(end_date.strftime(DateFormats.ISO_DATE))
+        return frame.loc[(frame.index >= start_ts) & (frame.index <= end_inclusive)]
+
+    def _rates_inside_request(
+        self,
+        spans: list[tuple[date, date, Path]],
+        start_date: datetime,
+        end_date: datetime,
+    ) -> list[pd.DataFrame]:
+        parts: list[pd.DataFrame] = []
+        for span_start, span_end, file_path in spans:
+            if span_end < start_date.date() or span_start > end_date.date():
+                continue
+            frame = self._read_treasury_span(file_path)
+            if frame is None:
+                continue
+            sliced = self._slice_treasury_frame(frame, start_date, end_date)
+            if sliced.empty and span_start <= start_date.date() and span_end >= end_date.date():
+                sliced = frame
+            if not sliced.empty:
+                parts.append(sliced)
+        return parts
+
+    @staticmethod
+    def _uncovered_treasury_gaps(
+        start_day: date,
+        end_day: date,
+        spans: list[tuple[date, date, Path]],
+    ) -> list[tuple[date, date]]:
+        cursor = start_day
+        gaps: list[tuple[date, date]] = []
+        for span_start, span_end, _file_path in spans:
+            if span_end < cursor:
+                continue
+            if span_start > end_day:
+                break
+            if span_start > cursor:
+                gaps.append((cursor, span_start - timedelta(days=1)))
+            next_day = span_end + timedelta(days=1)
+            if next_day > cursor:
+                cursor = next_day
+        if cursor <= end_day:
+            gaps.append((cursor, end_day))
+        return gaps
+
+    def _find_closest_treasury_data(self, target_date: datetime) -> Optional[TreasuryRates]:
+        spans = self._iter_treasury_spans()
+        if not spans:
             get_logger().warning("No treasury rate files found in cache")
             return None
 
-        closest_file = None
+        target_day = target_date.date()
+        closest_path: Optional[Path] = None
         min_date_diff = float("inf")
+        for span_start, span_end, file_path in spans:
+            if span_start <= target_day <= span_end:
+                date_diff = 0
+            else:
+                date_diff = min(abs((target_day - span_start).days), abs((target_day - span_end).days))
+            if date_diff < min_date_diff:
+                min_date_diff = date_diff
+                closest_path = file_path
 
-        for file_path in available_files:
-            try:
-                date_str = file_path.stem.split("_")[0]
-                file_date = datetime.strptime(date_str, DateFormats.CACHE_DATE)
-                date_diff = abs((target_date - file_date).days)
+        if closest_path is None or min_date_diff > TREASURY_CLOSEST_MAX_DAYS:
+            get_logger().warning(f"No treasury rate span within {TREASURY_CLOSEST_MAX_DAYS} days of {target_day}")
+            return None
 
-                if date_diff < min_date_diff:
-                    min_date_diff = date_diff
-                    closest_file = file_path
-            except (ValueError, IndexError):
-                continue
+        treasury_data = self._read_treasury_span(closest_path)
+        if treasury_data is not None:
+            get_logger().info(f"Loaded closest treasury rates from {closest_path.name} (diff: {min_date_diff} days)")
+            return TreasuryRates(treasury_data)
 
-        if closest_file:
-            treasury_data = self.cache_manager.load_from_cache(closest_file.name, "treasury", "rates")
-            if treasury_data is not None:
-                get_logger().info(
-                    f"Loaded closest treasury rates from {closest_file.name} (diff: {min_date_diff} days)"
-                )
-                return TreasuryRates(treasury_data)
-
-        get_logger().warning("Could not find any treasury rate files")
+        get_logger().warning("Could not load closest treasury rate file")
         return None
 
     def _load_cached_data_range(
