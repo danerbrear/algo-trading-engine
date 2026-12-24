@@ -24,7 +24,7 @@ from algo_trading_engine._internal.common.progress_tracker import ProgressTracke
 from algo_trading_engine.gui import RunObserver
 from ._strategy_builder import StrategyFactory, create_strategy_from_args
 from algo_trading_engine._internal.common.trading_engine import TradingEngine
-from algo_trading_engine._internal.util.market_clock import market_index, market_now, market_time
+from algo_trading_engine._internal.util.market_clock import market_now, market_time
 from algo_trading_engine._internal.util.date_formats import DateFormats
 from algo_trading_engine.models.config import BacktestConfig as BacktestConfigDTO, PaperTradingConfig
 from algo_trading_engine.models.metrics import PerformanceMetrics, PositionStats
@@ -51,9 +51,9 @@ class BacktestEngine(TradingEngine):
         plot_config=None,
         config: Optional[EngineConfig] = None,
     ):
-        if strategy.universe is None:
+        if strategy.universe is None and strategy.dynamic_universe is None:
             raise ValueError("Strategy has no universe")
-        super().__init__(strategy, strategy.universe, config=config, bar_interval=bar_interval)
+        super().__init__(strategy, strategy.clock_universe(), config=config, bar_interval=bar_interval)
         self._capital = initial_capital
         self.initial_capital = initial_capital  # Store initial capital for reporting
         # Naive US/Eastern, like the bar index they are compared against.
@@ -165,37 +165,42 @@ class BacktestEngine(TradingEngine):
         )
         fetch_end = config.end_date.strftime(DateFormats.ISO_DATE)
 
-        if strategy.universe is None or not strategy.universe.symbols:
-            raise ValueError("Universe has no symbols")
-
         strategy.set_treasury_rates(retriever.load_treasury_rates(config.start_date, config.end_date))
-        strategy.universe.load(retriever, config.bar_interval, fetch_start, fetch_end)
+        if strategy.universe is not None:
+            strategy.universe.prepare(retriever, config.bar_interval, fetch_start, fetch_end)
+        if strategy.dynamic_universe is not None:
+            strategy.dynamic_universe.prepare(retriever, config.bar_interval, fetch_start, fetch_end)
         strategy.set_plot_config(config.plot_config)
 
-        example_symbol = strategy.universe.symbols[0]
-        frame = strategy.universe.frame(example_symbol)
-        get_logger().info(f"Data shape for one existing ticker ({example_symbol})")
-        get_logger().info(f"Data describe ({example_symbol}):\n{frame.describe().to_string()}")
-        get_logger().info(f"Data head ({example_symbol}):\n{frame.head(5).to_string()}")
-        get_logger().info(f"Data tail ({example_symbol}):\n{frame.tail(5).to_string()}")
+        static_symbols: set[str] = set()
+        if strategy.universe is not None:
+            for symbol in strategy.universe.symbols:
+                frame = strategy.universe.frame(symbol)
+                get_logger().info(f"Data shape for {symbol}")
+                get_logger().info(f"Data describe ({symbol}):\n{frame.describe().to_string()}")
+                get_logger().info(f"Data head ({symbol}):\n{frame.head(5).to_string()}")
+                get_logger().info(f"Data tail ({symbol}):\n{frame.tail(5).to_string()}")
+                static_symbols.add(symbol)
 
-        # Fetch separate benchmark data if benchmark_ticker differs from trading symbol
-        benchmark_data = None
-        if config.benchmark_ticker and config.benchmark_ticker not in strategy.universe.symbols:
+        benchmark_ticker = config.benchmark_ticker
+        if benchmark_ticker is None and strategy.universe is not None and len(strategy.universe.symbols) == 1:
+            benchmark_ticker = strategy.universe.symbols[0]
+
+        benchmark_data: Optional[pd.DataFrame] = None
+        if benchmark_ticker and strategy.universe is not None and benchmark_ticker in static_symbols:
+            benchmark_data = strategy.universe.frame(benchmark_ticker)
+        elif benchmark_ticker:
             benchmark_data = retriever.fetch_data_for_period(
-                config.benchmark_ticker,
+                benchmark_ticker,
                 config.bar_interval,
                 config.start_date.strftime(DateFormats.ISO_DATE),
                 config.end_date.strftime(DateFormats.ISO_DATE),
             )
             if benchmark_data is None or len(benchmark_data) == 0:
-                get_logger().warning(
-                    f"Failed to fetch benchmark data for {config.benchmark_ticker}; "
-                    "falling back to universe bars as the benchmark"
-                )
+                get_logger().warning(f"Failed to fetch benchmark data for {benchmark_ticker}")
                 benchmark_data = None
             else:
-                get_logger().info(f"Loaded benchmark data for {config.benchmark_ticker}: {len(benchmark_data)} bars")
+                get_logger().info(f"Loaded benchmark data for {benchmark_ticker}: {len(benchmark_data)} bars")
 
         # Create engine first so we can inject engine methods into strategy
         engine = cls(
@@ -231,22 +236,25 @@ class BacktestEngine(TradingEngine):
 
         # Bars in [start_date, end_date] via label slice on the frame — Index[datetime:]
         # hits DatetimeArray slicing and raises on current pandas.
-        ts_start = pd.Timestamp(self.start_date)
-        ts_end = pd.Timestamp(self.end_date)
-        calendar = self.universe.timestamps()
-        date_range = calendar[(calendar >= ts_start) & (calendar <= ts_end)]
+        clock = self.strategy.clock_universe()
+        if self.bar_interval is None:
+            raise ValueError("bar_interval is required to run a backtest")
+        date_range = clock.clock(self.start_date, self.end_date, self.bar_interval)
         if len(date_range) == 0:
             get_logger().error("No rows in data for configured start/end range")
             return False
 
-        benchmark_source = self.benchmark_data if self.benchmark_data is not None else self.data
+        if self.benchmark_data is None or self.benchmark_data.empty:
+            get_logger().error("Benchmark data is required to run a backtest")
+            return False
+        benchmark_source = self.benchmark_data
         benchmark_ts_start = pd.Timestamp(self.start_date)
         benchmark_ts_end = pd.Timestamp(self.end_date)
         benchmark_range = benchmark_source.loc[benchmark_ts_start:benchmark_ts_end].index
-        if len(benchmark_range) > 0:
-            self.benchmark.set_start_price(benchmark_source.loc[benchmark_range[0], "Close"])
-        else:
-            self.benchmark.set_start_price(self.data.loc[date_range[0], "Close"])
+        if len(benchmark_range) == 0:
+            get_logger().error("No benchmark rows in configured start/end range")
+            return False
+        self.benchmark.set_start_price(benchmark_source.loc[benchmark_range[0], "Close"])
 
         # Initialize progress tracker if enabled
         if self.enable_progress_tracking:
@@ -267,7 +275,13 @@ class BacktestEngine(TradingEngine):
         get_logger().info(f"Running backtest on {len(date_range)} trading days")
         get_logger().info(f"   Date range: {range_start.date()} to {range_end.date()}")
 
+        dynamic = self.strategy.dynamic_universe
         for _, date in enumerate(date_range):
+            if dynamic is not None:
+                dynamic.load_bar(market_time(date))
+                if not dynamic.symbols:
+                    continue
+
             positions_tuple = tuple(self.positions)
 
             if self.progress_tracker:
@@ -354,23 +368,21 @@ class BacktestEngine(TradingEngine):
         """
         get_logger().info(f"Closing backtest - {len(self.positions)} positions remaining")
 
-        # Get the last available price from benchmark data (or trading data as fallback)
-        benchmark_source = self.benchmark_data if self.benchmark_data is not None else self.data
-        last_date = market_time(market_index(self.data)[-1])
-        last_price = self.data.loc[last_date, "Close"]
-
+        if self.benchmark_data is None or self.benchmark_data.empty:
+            raise ValueError("Benchmark data is required to finalize the backtest")
+        benchmark_source = self.benchmark_data
         benchmark_ts_end = pd.Timestamp(self.end_date)
         benchmark_end_range = benchmark_source.loc[:benchmark_ts_end].index
-        if len(benchmark_end_range) > 0:
-            benchmark_end_price = benchmark_source.loc[benchmark_end_range[-1], "Close"]
-        else:
-            benchmark_end_price = last_price
+        if len(benchmark_end_range) == 0:
+            raise ValueError("No benchmark data through end_date")
+        benchmark_end_price = benchmark_source.loc[benchmark_end_range[-1], "Close"]
         self.benchmark.set_end_price(benchmark_end_price)
 
-        get_logger().info(f"   Last trading date: {last_date.date()}")
-        get_logger().info(f"   Last closing price: ${last_price:.2f}")
+        last_session = market_time(benchmark_end_range[-1])
+        get_logger().info(f"   Last benchmark session: {last_session.date()}")
+        get_logger().info(f"   Last benchmark close: ${benchmark_end_price:.2f}")
 
-        self.strategy.on_end(self.positions, self._remove_position, last_date)
+        self.strategy.on_end(self.positions, self._remove_position, last_session)
 
         # Calculate final performance metrics
         initial_capital = self.initial_capital  # Use the initial capital from the constructor
@@ -414,7 +426,10 @@ class BacktestEngine(TradingEngine):
         log_and_echo("Backtest Results Summary:")
         log_and_echo(f"   Benchmark return: {benchmark_return_pct:+.2f}%")
         log_and_echo(f"   Benchmark return dollars: ${benchmark_return:+.2f}")
-        log_and_echo(f"   Trading Days: {len(self.data.index)}")
+        if self.bar_interval is None:
+            raise ValueError("bar_interval is required to run a backtest")
+        trading_days = len(self.strategy.clock_universe().clock(self.start_date, self.end_date, self.bar_interval))
+        log_and_echo(f"   Trading Days: {trading_days}")
         log_and_echo(f"   Total positions: {self.total_positions}")
         log_and_echo(f"   Final capital: ${self.capital:.2f}")
         log_and_echo(f"   Total Return: ${final_return:+,.2f} ({final_return_pct:+.2f}%)")
@@ -447,7 +462,7 @@ class BacktestEngine(TradingEngine):
                 {
                     "benchmark_return_pct": f"{benchmark_return_pct:+.2f}%",
                     "benchmark_return_dollars": f"${benchmark_return:+.2f}",
-                    "trading_days": str(len(self.data.index)),
+                    "trading_days": str(trading_days),
                     "total_positions": str(self.total_positions),
                     "final_capital": f"${self.capital:.2f}",
                     "total_return": f"${final_return:+,.2f} ({final_return_pct:+.2f}%)",

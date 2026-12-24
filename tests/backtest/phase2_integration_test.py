@@ -57,6 +57,7 @@ class TestPhase2Integration:
                 },
                 index=pd.DatetimeIndex([datetime(2024, 1, 15), datetime(2024, 2, 15)]),
             ),
+            symbol="SPY",
         )
 
         # Create test options

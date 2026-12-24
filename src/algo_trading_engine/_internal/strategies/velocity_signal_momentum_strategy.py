@@ -30,7 +30,7 @@ class VelocitySignalMomentumStrategy(Strategy):
 
     # Configurable holding period in trading days
     holding_period = 4
-    universe_set: UniverseSet = ["SPY"]
+    universe_set: Optional[UniverseSet] = ["SPY"]
 
     def __init__(
         self,
@@ -53,8 +53,11 @@ class VelocitySignalMomentumStrategy(Strategy):
         # Track position entries for plotting
         self._position_entries = []
 
-        self.add_indicator(SMAIndicator(period=15))
-        self.add_indicator(SMAIndicator(period=30))
+        universe_symbols = type(self).universe_set
+        if universe_symbols is None:
+            raise ValueError(f"{type(self).__name__} has no static universe")
+        self.add_indicator(SMAIndicator(period=15, symbols=universe_symbols))
+        self.add_indicator(SMAIndicator(period=30, symbols=universe_symbols))
 
     @staticmethod
     def universe_schema() -> DataFrameSchema:

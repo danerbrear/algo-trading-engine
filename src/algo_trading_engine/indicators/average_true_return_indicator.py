@@ -6,6 +6,7 @@ from algo_trading_engine._internal.util.market_clock import (
 )
 from algo_trading_engine.logging import get_logger
 from algo_trading_engine.indicators.indicator import Indicator
+from collections.abc import Sequence
 from datetime import datetime, timedelta
 import pandas as pd
 
@@ -18,7 +19,14 @@ class ATRIndicator(Indicator):
     Answers the question: "How noisy or volatile is the stock right now?"
     """
 
-    def __init__(self, period: int, period_unit: BarTimeInterval = BarTimeInterval.DAY, reset_daily: bool = False):
+    def __init__(
+        self,
+        period: int,
+        symbols: Sequence[str],
+        *,
+        period_unit: BarTimeInterval = BarTimeInterval.DAY,
+        reset_daily: bool = False,
+    ):
         """
         Initialize the ATR indicator.
 
@@ -29,7 +37,7 @@ class ATRIndicator(Indicator):
                         from the current trading day. ATR resets at the start of each new day.
                         If False, uses rolling window across all bars regardless of day boundaries.
         """
-        super().__init__(name="ATR")
+        super().__init__(name="ATR", symbols=symbols)
 
         if period is None or period <= 0:
             raise ValueError("Period must be a positive integer")

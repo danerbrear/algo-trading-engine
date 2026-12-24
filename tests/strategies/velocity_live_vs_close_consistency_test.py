@@ -43,7 +43,7 @@ class TestVelocityLiveVsCloseConsistency(unittest.TestCase):
         )
         data = self.historical_data.copy()
         data.loc[self.bar_date, "Close"] = close
-        load_strategy_frame(strategy, data)
+        load_strategy_frame(strategy, data, symbol="SPY")
         return strategy
 
     def test_same_close_on_bar_yields_same_signal(self):

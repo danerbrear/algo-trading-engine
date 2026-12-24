@@ -27,8 +27,11 @@ from algo_trading_engine.vo.position import (
 )
 from algo_trading_engine.vo.treasury_rates import TreasuryRates
 from algo_trading_engine.vo.universe import (
+    DynamicUniverse,
+    StaticUniverse,
     Universe,
     UniverseSet,
+    UniverseStore,
     default_ohlcv_schema,
     identity_post_load,
 )
@@ -61,6 +64,9 @@ __all__ = [
     "PriceRange",
     "Volatility",
     "Universe",
+    "StaticUniverse",
+    "DynamicUniverse",
+    "UniverseStore",
     "UniverseSet",
     "default_ohlcv_schema",
     "identity_post_load",
