@@ -37,7 +37,10 @@ def _load_closes(strategy: VelocitySignalMomentumStrategy, prices: Sequence[floa
         },
         index=index,
     )
-    strategy.universe.replace(strategy.universe.symbols[0], frame)
+    universe = strategy.universe
+    if universe is None:
+        raise ValueError("Strategy has no universe")
+    universe.replace("SPY", frame)
 
 
 def _new_strategy(**kwargs) -> VelocitySignalMomentumStrategy:
@@ -345,7 +348,7 @@ class TestVelocitySignalMomentumStrategy:
         dates = pd.date_range("2024-01-01", periods=3)
         data = pd.DataFrame({"Close": [100.0, 101.0, 102.0]}, index=dates)
         data.index.name = "SPY"
-        load_strategy_frame(strategy, data)
+        load_strategy_frame(strategy, data, symbol="SPY")
 
         def mock_get_price(date: datetime, symbol: str) -> Optional[float]:
             _ = symbol
@@ -437,7 +440,7 @@ class TestVelocitySignalMomentumStrategy:
 
     def test_get_risk_free_rate_with_treasury_data(self):
         """Test getting risk-free rate when treasury data is available"""
-        load_strategy_frame(self.strategy, self.market_data, self.treasury_rates)
+        load_strategy_frame(self.strategy, self.market_data, self.treasury_rates, symbol="SPY")
         current_date = datetime(2021, 1, 15)
         risk_free_rate = self.strategy._get_risk_free_rate(current_date)
         assert isinstance(risk_free_rate, float)
@@ -455,7 +458,9 @@ class TestVelocitySignalMomentumStrategy:
             get_options_chain=get_options_chain,
         )
         load_strategy_frame(
-            strategy, pd.DataFrame({"Close": [100, 101, 102]}, index=pd.date_range("2024-01-02", periods=3, freq="D"))
+            strategy,
+            pd.DataFrame({"Close": [100, 101, 102]}, index=pd.date_range("2024-01-02", periods=3, freq="D")),
+            symbol="SPY",
         )
         rate = strategy._get_risk_free_rate(datetime.now())
         assert rate == 2.0
@@ -474,7 +479,7 @@ class TestVelocitySignalMomentumStrategy:
             )
         )
         prices = pd.DataFrame({"Close": [100, 101, 102]}, index=pd.date_range("2024-01-01", periods=3))
-        load_strategy_frame(strategy, prices, _treasury_rates())
+        load_strategy_frame(strategy, prices, _treasury_rates(), symbol="SPY")
         position = strategy._create_put_credit_spread(datetime(2024, 1, 1), 100.0, "2024-01-15", "SPY")
         assert position is not None
         assert position.strategy_type == StrategyType.PUT_CREDIT_SPREAD
@@ -486,7 +491,7 @@ class TestVelocitySignalMomentumStrategy:
         """Test creating a test put credit spread when no credit is received."""
         strategy = _new_strategy()
         prices = pd.DataFrame({"Close": [100, 101, 102]}, index=pd.date_range("2024-01-01", periods=3))
-        load_strategy_frame(strategy, prices, _treasury_rates())
+        load_strategy_frame(strategy, prices, _treasury_rates(), symbol="SPY")
         position = strategy._create_put_credit_spread(datetime(2024, 1, 1), 100.0, "2024-01-15", "SPY")
         assert position is None
 
@@ -540,7 +545,7 @@ class TestVelocityBuySignal:
         )
         dates = pd.date_range("2024-01-01", "2024-01-20", freq="D")
         market_data = pd.DataFrame({"Close": [100 + i * 0.5 for i in range(len(dates))]}, index=dates)
-        load_strategy_frame(strategy, market_data)
+        load_strategy_frame(strategy, market_data, symbol="SPY")
         result = strategy._has_buy_signal(datetime(2024, 1, 20), "SPY")
         assert result is False
 
@@ -633,7 +638,7 @@ class TestVelocityBuySignal:
         )
         dates = pd.date_range("2024-01-01", "2024-03-10", freq="D")
         market_data = pd.DataFrame({"Close": [100 + i * 0.5 for i in range(len(dates))]}, index=dates)
-        load_strategy_frame(strategy, market_data)
+        load_strategy_frame(strategy, market_data, symbol="SPY")
         result = strategy._has_buy_signal(datetime(2025, 1, 1), "SPY")
         assert result is False
 
@@ -685,8 +690,11 @@ class TestVelocityStrategyMarketData:
             },
             index=dates,
         )
-        strategy.universe.replace("SPY", market_data)
-        data = strategy.universe.frame("SPY")
+        universe = strategy.universe
+        if universe is None:
+            raise ValueError("Strategy has no universe")
+        universe.replace("SPY", market_data)
+        data = universe.frame("SPY")
         assert "SMA_15" in data.columns
         assert "SMA_30" in data.columns
         assert "MA_Velocity_15_30" in data.columns
@@ -711,7 +719,7 @@ class TestVelocityStrategyMarketData:
         dates = pd.date_range("2024-01-01", "2024-03-10", freq="D")
         prices = [100 + i * 0.1 for i in range(len(dates))]
         market_data = pd.DataFrame({"Close": prices}, index=dates)
-        load_strategy_frame(strategy, market_data)
+        load_strategy_frame(strategy, market_data, symbol="SPY")
         assert len(strategy._position_entries) == 0
         entry_date1 = datetime(2024, 1, 15)
         entry_date2 = datetime(2024, 2, 1)
@@ -748,7 +756,7 @@ class TestVelocityStrategyMarketData:
         dates = pd.date_range("2024-01-01", "2024-01-10", freq="D")
         prices = [100 + i * 0.1 for i in range(len(dates))]
         market_data = pd.DataFrame({"Close": prices}, index=dates)
-        load_strategy_frame(strategy, market_data)
+        load_strategy_frame(strategy, market_data, symbol="SPY")
         strategy.on_end((), Mock(), datetime.now())
 
 
@@ -795,7 +803,7 @@ class TestVelocityStrategyMethodSignatures:
         """Test that on_new_date can be called with the correct signature from base class"""
         strategy = _new_strategy()
         data = _ohlcv_frame()
-        load_strategy_frame(strategy, data)
+        load_strategy_frame(strategy, data, symbol="SPY")
         base_sig = inspect.signature(Strategy.on_new_date)
         strategy_sig = inspect.signature(strategy.on_new_date)
         _assert_same_parameter_names(base_sig, strategy_sig)
@@ -809,7 +817,7 @@ class TestVelocityStrategyMethodSignatures:
     def test_on_end_signature_matches_base_class(self):
         """Test that on_end can be called with the correct signature from base class"""
         strategy = _new_strategy()
-        load_strategy_frame(strategy, _ohlcv_frame())
+        load_strategy_frame(strategy, _ohlcv_frame(), symbol="SPY")
         base_sig = inspect.signature(Strategy.on_end)
         strategy_sig = inspect.signature(strategy.on_end)
         _assert_same_parameter_names(base_sig, strategy_sig)
@@ -823,7 +831,7 @@ class TestVelocityStrategyMethodSignatures:
         """Test that _try_close_positions uses the correct remove_position signature"""
         strategy = _new_strategy()
         data = _ohlcv_frame()
-        load_strategy_frame(strategy, data)
+        load_strategy_frame(strategy, data, symbol="SPY")
         signature = inspect.signature(strategy._try_close_positions)
         remove_position_param = signature.parameters["remove_position"]
         assert str(remove_position_param.annotation) == "Strategy.RemovePositionCallback"
@@ -842,7 +850,7 @@ class TestVelocityStrategyMethodSignatures:
         """Integration test: verify strategy can be called by backtest engine with correct signatures"""
         strategy = _new_strategy()
         data = _ohlcv_frame()
-        load_strategy_frame(strategy, data)
+        load_strategy_frame(strategy, data, symbol="SPY")
         engine = BacktestEngine(
             strategy=strategy,
             initial_capital=10000,

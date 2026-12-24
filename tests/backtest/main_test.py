@@ -20,6 +20,22 @@ from algo_trading_engine.vo import Option
 from algo_trading_engine.enums import OptionType
 
 
+def _benchmark_frame(strategy: Strategy) -> pd.DataFrame:
+    if strategy.universe is None:
+        raise ValueError("strategy must have a static universe for benchmark tests")
+    return strategy.universe.frame("SPY")
+
+
+def _backtest_engine(strategy: Strategy, **kwargs) -> BacktestEngine:
+    defaults = {
+        "strategy": strategy,
+        "bar_interval": BarTimeInterval.DAY,
+        "benchmark_data": _benchmark_frame(strategy),
+    }
+    defaults.update(kwargs)
+    return BacktestEngine(**defaults)
+
+
 class MockStrategy(Strategy):
     """Mock strategy for testing volume validation integration."""
 
@@ -55,6 +71,7 @@ class MockStrategy(Strategy):
                 },
                 index=dates,
             ),
+            symbol="SPY",
         )
 
     @staticmethod
@@ -98,8 +115,8 @@ class TestVolumeValidationIntegration:
     def test_backtest_engine_with_volume_validation_enabled(self):
         """Test BacktestEngine with volume validation enabled."""
         strategy = MockStrategy()
-        engine = BacktestEngine(
-            strategy=strategy,
+        engine = _backtest_engine(
+            strategy,
             initial_capital=10000,
             start_date=datetime(2024, 1, 1),
             end_date=datetime(2024, 1, 3),
@@ -147,8 +164,8 @@ class TestVolumeValidationIntegration:
             pass
 
         strategy = MockStrategyWithLowVolume()
-        engine = BacktestEngine(
-            strategy=strategy,
+        engine = _backtest_engine(
+            strategy,
             initial_capital=10000,
             start_date=datetime(2024, 1, 1),
             end_date=datetime(2024, 1, 3),
@@ -196,8 +213,8 @@ class TestVolumeValidationIntegration:
             pass
 
         strategy = MockStrategyWithMissingVolume()
-        engine = BacktestEngine(
-            strategy=strategy,
+        engine = _backtest_engine(
+            strategy,
             initial_capital=10000,
             start_date=datetime(2024, 1, 1),
             end_date=datetime(2024, 1, 3),
@@ -245,8 +262,8 @@ class TestVolumeValidationIntegration:
             pass
 
         strategy = MockStrategyWithCustomVolume()
-        engine = BacktestEngine(
-            strategy=strategy,
+        engine = _backtest_engine(
+            strategy,
             initial_capital=10000,
             start_date=datetime(2024, 1, 1),
             end_date=datetime(2024, 1, 3),
@@ -261,8 +278,8 @@ class TestVolumeValidationIntegration:
     def test_volume_statistics_reporting(self):
         """Test that volume statistics are properly tracked and reported."""
         strategy = MockStrategy()
-        engine = BacktestEngine(
-            strategy=strategy,
+        engine = _backtest_engine(
+            strategy,
             initial_capital=10000,
             start_date=datetime(2024, 1, 1),
             end_date=datetime(2024, 1, 3),
@@ -302,8 +319,8 @@ class TestVolumeValidationIntegration:
             index=pd.date_range("2024-01-01", periods=5),
         )
         strategy = MockStrategy()
-        engine = BacktestEngine(
-            strategy=strategy,
+        engine = _backtest_engine(
+            strategy,
             initial_capital=100000,
             volume_config=VolumeConfig(min_volume=10, enable_volume_validation=True),
         )
@@ -411,8 +428,8 @@ class TestUniversalCloseCallback:
                 super().on_remove_position_success(date, position, exit_price, underlying_price, current_volumes)
 
         strategy = MockStrategyWithCallback()
-        engine = BacktestEngine(
-            strategy=strategy,
+        engine = _backtest_engine(
+            strategy,
             initial_capital=10000,
             start_date=datetime(2024, 1, 1),
             end_date=datetime(2024, 1, 3),
@@ -522,8 +539,8 @@ class TestUniversalCloseCallback:
                 super().on_remove_position_success(date, position, exit_price, underlying_price, current_volumes)
 
         strategy = MockStrategyProfitTarget()
-        engine = BacktestEngine(
-            strategy=strategy,
+        engine = _backtest_engine(
+            strategy,
             initial_capital=10000,
             start_date=datetime(2024, 1, 1),
             end_date=datetime(2024, 1, 3),
@@ -627,8 +644,8 @@ class TestUniversalCloseCallback:
                 super().on_remove_position_success(date, position, exit_price, underlying_price, current_volumes)
 
         strategy = MockStrategyProfitTargetExcluded()
-        engine = BacktestEngine(
-            strategy=strategy,
+        engine = _backtest_engine(
+            strategy,
             initial_capital=10000,
             start_date=datetime(2024, 1, 1),
             end_date=datetime(2024, 1, 3),
@@ -678,10 +695,10 @@ class TestBacktestOnNewDateDateRange:
         n = 5
         data = _minimal_spy_df(n)
         strategy = OnNewDateOrderStrategy()
-        load_strategy_frame(strategy, data)
+        load_strategy_frame(strategy, data, symbol="SPY")
         index = cast(pd.DatetimeIndex, data.index)
-        engine = BacktestEngine(
-            strategy=strategy,
+        engine = _backtest_engine(
+            strategy,
             initial_capital=10000,
             start_date=cast(pd.Timestamp, index[0]).to_pydatetime(),
             end_date=cast(pd.Timestamp, index[-1]).to_pydatetime(),
@@ -705,8 +722,8 @@ class TestCreditSpreadAssignmentCapital:
 
     def _make_engine(self):
         strategy = MockStrategy()
-        return BacktestEngine(
-            strategy=strategy,
+        return _backtest_engine(
+            strategy,
             initial_capital=10000,
             volume_config=VolumeConfig(min_volume=10, enable_volume_validation=False),
             enable_progress_tracking=False,

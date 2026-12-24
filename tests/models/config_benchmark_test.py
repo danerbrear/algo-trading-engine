@@ -11,6 +11,7 @@ from unittest.mock import Mock, patch, MagicMock
 import pandas as pd
 from algo_trading_engine.models.config import BacktestConfig
 from algo_trading_engine.backtest.main import BacktestEngine
+from algo_trading_engine.enums import BarTimeInterval
 
 
 class TestBacktestConfigBenchmarkTicker:
@@ -77,9 +78,12 @@ def _make_price_data(start, periods, base_price=100.0):
 
 def _mock_strategy_with_universe(symbol: str = "SPY", periods: int = 5) -> Mock:
     loaded = universe_from_frame(symbol, _make_price_data("2024-01-01", periods))
-    loaded.load = Mock()
+    loaded.prepare = Mock()
+    loaded.clock = Mock(return_value=pd.DatetimeIndex(loaded.timestamps()))
     mock_strategy = Mock()
     mock_strategy.universe = loaded
+    mock_strategy.dynamic_universe = None
+    mock_strategy.clock_universe = Mock(return_value=loaded)
     mock_strategy.set_treasury_rates = Mock()
     mock_strategy.indicators = []
     mock_strategy.get_warm_up_period_timedelta = Mock(return_value=timedelta(0))
@@ -95,7 +99,7 @@ class TestBacktestEngineBenchmarkFromConfig:
     def test_no_benchmark_ticker_uses_trading_data(
         self, mock_create_strategy, _mock_options_handler, mock_data_retriever
     ):
-        """When benchmark_ticker is None, benchmark uses trading symbol data."""
+        """When benchmark_ticker is None, benchmark uses the sole universe symbol frame."""
         mock_strategy = _mock_strategy_with_universe()
         mock_create_strategy.return_value = mock_strategy
         mock_retriever = Mock()
@@ -110,7 +114,8 @@ class TestBacktestEngineBenchmarkFromConfig:
             strategy_type="credit_spread",
         )
         engine = BacktestEngine.from_config(config)
-        assert engine.benchmark_data is None
+        assert engine.benchmark_data is not None
+        assert len(engine.benchmark_data) == 5
         assert mock_data_retriever.call_count == 1
 
     @patch("algo_trading_engine.backtest.main.DataRetriever")
@@ -135,7 +140,8 @@ class TestBacktestEngineBenchmarkFromConfig:
             benchmark_ticker="SPY",
         )
         engine = BacktestEngine.from_config(config)
-        assert engine.benchmark_data is None
+        assert engine.benchmark_data is not None
+        assert len(engine.benchmark_data) == 5
         assert mock_data_retriever.call_count == 1
         mock_retriever.fetch_data_for_period.assert_not_called()
 
@@ -172,7 +178,7 @@ class TestBacktestEngineBenchmarkFromConfig:
     @patch("algo_trading_engine.backtest.main.OptionsHandler")
     @patch("algo_trading_engine.backtest.main.create_strategy_from_args")
     def test_benchmark_fetch_failure_falls_back(self, mock_create_strategy, _mock_options_handler, mock_data_retriever):
-        """When benchmark data fetch fails, engine falls back to trading data."""
+        """When benchmark data fetch fails, benchmark_data stays unset."""
         mock_strategy = _mock_strategy_with_universe("DIA")
         mock_create_strategy.return_value = mock_strategy
         mock_retriever = Mock()
@@ -203,6 +209,8 @@ class TestBacktestEngineBenchmarkRun:
         mock_strategy.get_warm_up_period_timedelta = Mock(return_value=timedelta(0))
         trading_data = _make_price_data("2024-01-01", 5, base_price=200.0)
         mock_strategy.universe = universe_from_frame("SPY", trading_data)
+        mock_strategy.dynamic_universe = None
+        mock_strategy.clock_universe = Mock(return_value=mock_strategy.universe)
         benchmark_data = _make_price_data("2024-01-01", 5, base_price=400.0)
         engine = BacktestEngine(
             strategy=mock_strategy,
@@ -211,21 +219,25 @@ class TestBacktestEngineBenchmarkRun:
             end_date=datetime(2024, 1, 5),
             enable_progress_tracking=False,
             quiet_mode=True,
+            bar_interval=BarTimeInterval.DAY,
             benchmark_data=benchmark_data,
         )
         engine.run()
         assert engine.benchmark.start_price == 400.0
         assert engine.benchmark.end_price == 404.0
 
-    def test_benchmark_falls_back_to_trading_data_when_no_benchmark_data(self):
-        """When benchmark_data is None, benchmark uses trading data."""
+    def test_run_fails_without_benchmark_data(self):
+        """When benchmark_data is None, run aborts."""
         mock_strategy = Mock()
         mock_strategy.on_new_date = Mock()
         mock_strategy.on_end = Mock()
         mock_strategy.indicators = []
+        mock_strategy.dynamic_universe = None
         mock_strategy.get_warm_up_period_timedelta = Mock(return_value=timedelta(0))
         trading_data = _make_price_data("2024-01-01", 5, base_price=200.0)
-        mock_strategy.universe = universe_from_frame("SPY", trading_data)
+        universe = universe_from_frame("SPY", trading_data)
+        mock_strategy.universe = universe
+        mock_strategy.clock_universe = Mock(return_value=universe)
         engine = BacktestEngine(
             strategy=mock_strategy,
             initial_capital=100000,
@@ -233,11 +245,10 @@ class TestBacktestEngineBenchmarkRun:
             end_date=datetime(2024, 1, 5),
             enable_progress_tracking=False,
             quiet_mode=True,
+            bar_interval=BarTimeInterval.DAY,
             benchmark_data=cast(pd.DataFrame, None),
         )
-        engine.run()
-        assert engine.benchmark.start_price == 200.0
-        assert engine.benchmark.end_price == 204.0
+        assert engine.run() is False
 
 
 class TestBacktestCLIBenchmarkArgument:

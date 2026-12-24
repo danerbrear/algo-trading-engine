@@ -4,7 +4,7 @@ import re
 from datetime import datetime, timezone
 from typing import List, Optional, Sequence
 
-from algo_trading_engine._internal.util.market_clock import market_now, market_time, to_market_time
+from algo_trading_engine._internal.util.market_clock import market_now, to_market_time
 from algo_trading_engine._internal.util.date_formats import DateFormats
 from algo_trading_engine.strategy import Strategy
 from algo_trading_engine.vo import Position, create_position
@@ -42,11 +42,6 @@ class InteractiveStrategyRecommender:
         """
 
         self._require_loaded_universe()
-
-        # Get current price (needed for both opens and closes)
-        current_price = self._get_current_price(date)
-        if current_price is None:
-            return
 
         # Display recent prices for strategies
         if hasattr(self.strategy, "__class__"):
@@ -156,65 +151,17 @@ class InteractiveStrategyRecommender:
 
     def _require_loaded_universe(self) -> None:
         """Raise when no universe symbol has a loaded, non-empty frame."""
-        symbols = self.strategy.universe.symbols
-        if symbols:
-            for symbol in symbols:
+        for universe in (self.strategy.universe, self.strategy.dynamic_universe):
+            if universe is None:
+                continue
+            for symbol in universe.symbols:
                 try:
-                    frame = self.strategy.universe.frame(symbol)
+                    frame = universe.frame(symbol)
                 except KeyError:
                     continue
                 if frame is not None and not frame.empty:
                     return
         raise ValueError("No data found for strategy")
-
-    def _get_current_price(self, date: datetime) -> Optional[float]:
-        """Determine current price for the given date."""
-        current_price = None
-        symbol = self.strategy.universe.symbols[0] if self.strategy.universe.symbols else None
-
-        # Check if the specified date is the current date
-        current_date = market_now().date()
-        if date.date() == current_date:
-            # Use live price via strategy's injected method
-            get_logger().info(f"Fetching live price for {date.date()} (current date)")
-            if symbol:
-                try:
-                    current_price = self.strategy.get_current_underlying_price(date, symbol)
-                except Exception as e:
-                    get_logger().warning(f"Could not fetch live price via strategy method: {e}")
-                    current_price = None
-
-            if current_price is None:
-                get_logger().warning("Could not fetch live price, falling back to cached data")
-
-        # Fallback to cached data if live price failed or date is not current
-        if current_price is None:
-            if symbol is None:
-                get_logger().warning("No universe symbol available for cached price lookup")
-                return None
-            try:
-                market_data = self.strategy.universe.frame(symbol)
-            except KeyError:
-                get_logger().warning(f"No loaded frame for {symbol}")
-                return None
-            try:
-                current_price = float(market_data.loc[date]["Close"])
-            except Exception:
-                try:
-                    current_price = float(market_data.loc[date.date()]["Close"])  # type: ignore[index]
-                except Exception:
-                    get_logger().warning(f"Could not find current price for date {date.date()}")
-                    if len(market_data) > 0:
-                        bars = market_data.index
-                        get_logger().info(
-                            f"Available data range: {market_time(bars[0]).date()} to {market_time(bars[-1]).date()}"
-                        )
-                        get_logger().info(f"Total data points: {len(market_data)}")
-                    else:
-                        get_logger().warning("Universe frame is empty")
-                    return None
-
-        return current_price
 
     def _process_open_recommendation(self, position: Position) -> Optional[DecisionResponseDTO]:
         """Process a captured open position recommendation."""
@@ -470,49 +417,45 @@ class InteractiveStrategyRecommender:
     def _display_recent_underlying_prices(self, _date: datetime) -> None:
         """Display the most recent 5 days of underlying price for velocity_momentum strategy."""
         try:
-            symbols = self.strategy.universe.symbols
-            if not symbols:
-                get_logger().warning("No underlying price data available")
-                return
-            try:
-                market_data = self.strategy.universe.frame(symbols[0])
-            except KeyError:
-                get_logger().warning("No underlying price data available")
-                return
-            if market_data.empty:
+            universes = [u for u in (self.strategy.universe, self.strategy.dynamic_universe) if u is not None]
+            if not universes:
                 get_logger().warning("No underlying price data available")
                 return
 
-            # Get the most recent 5 days of data
-            recent_data = market_data.tail(5)
+            for universe in universes:
+                for symbol in universe.symbols:
+                    try:
+                        market_data = universe.frame(symbol)
+                    except KeyError:
+                        continue
+                    if market_data.empty:
+                        continue
+                    recent_data = market_data.tail(5)
 
-            get_logger().info("Recent 5 bars of Underlying Price:")
-            get_logger().info("=" * 50)
+                    get_logger().info(f"Recent 5 bars of {symbol}:")
+                    get_logger().info("=" * 50)
 
-            for idx, (date_idx, row) in enumerate(recent_data.iterrows()):
-                # Format the date
-                if isinstance(date_idx, datetime):
-                    date_str = date_idx.date().strftime(DateFormats.ISO_DATE)
-                else:
-                    date_str = str(date_idx)
+                    for idx, (date_idx, row) in enumerate(recent_data.iterrows()):
+                        if isinstance(date_idx, datetime):
+                            date_str = date_idx.date().strftime(DateFormats.ISO_DATE)
+                        else:
+                            date_str = str(date_idx)
 
-                # Get the close price
-                close_price = row.get("Close", "N/A")
-                if isinstance(close_price, (int, float)):
-                    price_str = f"${close_price:.2f}"
-                else:
-                    price_str = str(close_price)
+                        close_price = row.get("Close", "N/A")
+                        if isinstance(close_price, (int, float)):
+                            price_str = f"${close_price:.2f}"
+                        else:
+                            price_str = str(close_price)
 
-                # Add indicator for current date
-                current_date = market_now().date()
-                if isinstance(date_idx, datetime) and date_idx.date() == current_date:
-                    date_str += " (TODAY)"
-                elif idx == len(recent_data) - 1:
-                    date_str += " (LATEST)"
+                        current_date = market_now().date()
+                        if isinstance(date_idx, datetime) and date_idx.date() == current_date:
+                            date_str += " (TODAY)"
+                        elif idx == len(recent_data) - 1:
+                            date_str += " (LATEST)"
 
-                get_logger().info(f"  {date_str}: {price_str}")
+                        get_logger().info(f"  {date_str}: {price_str}")
 
-            get_logger().info("=" * 50)
+                    get_logger().info("=" * 50)
 
         except Exception as e:
             get_logger().warning(f"Error displaying recent prices: {e}")

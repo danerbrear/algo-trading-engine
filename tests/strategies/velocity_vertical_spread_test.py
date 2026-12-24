@@ -145,7 +145,7 @@ class TestVelocityVerticalSpread:
                 index=dates,
             )
         )
-        load_strategy_frame(strategy, data, treasury_data)
+        load_strategy_frame(strategy, data, treasury_data, symbol="SPY")
         position = strategy._create_put_credit_spread(
             date=current_date, current_price=current_price, expiration=target_expiration, symbol="SPY"
         )

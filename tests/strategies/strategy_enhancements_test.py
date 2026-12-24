@@ -64,7 +64,7 @@ class TestVelocitySignalMomentumStrategyEnhancements:
             },
             index=dates,
         )
-        load_strategy_frame(self.strategy, self.sample_data)
+        load_strategy_frame(self.strategy, self.sample_data, symbol="SPY")
 
     def test_get_current_underlying_price_historical_date(self):
         """Test get_current_underlying_price with historical date"""
@@ -116,8 +116,11 @@ class TestVelocitySignalMomentumStrategyEnhancements:
         frame = self.sample_data.copy()
         frame["Dividends"] = 0.0
         frame["Stock Splits"] = 0.0
-        self.strategy.universe.replace("SPY", frame)
-        data = self.strategy.universe.frame("SPY")
+        universe = self.strategy.universe
+        if universe is None:
+            raise ValueError("Strategy has no universe")
+        universe.replace("SPY", frame)
+        data = universe.frame("SPY")
         assert "SMA_15" in data.columns
         assert "SMA_30" in data.columns
         assert "MA_Velocity_15_30" in data.columns
@@ -205,8 +208,11 @@ class TestCreditSpreadStrategyEnhancements:
             },
             index=dates,
         )
-        self.strategy.universe.post_load = identity_post_load
-        load_strategy_frame(self.strategy, self.sample_data)
+        universe = self.strategy.universe
+        if universe is None:
+            raise ValueError("Strategy has no universe")
+        universe.post_load = identity_post_load
+        load_strategy_frame(self.strategy, self.sample_data, symbol="SPY")
 
     def test_get_current_underlying_price_historical_date(self):
         """Test get_current_underlying_price with historical date"""

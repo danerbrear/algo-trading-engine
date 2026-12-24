@@ -52,9 +52,12 @@ def _schema_errors_from_extra_columns() -> SchemaErrors:
 
 def _mock_strategy():
     loaded = universe_from_frame("SPY", _sample_frame())
-    loaded.load = Mock()
+    loaded.prepare = Mock()
+    loaded.clock = Mock(return_value=pd.DatetimeIndex(_sample_frame().index))
     mock_strategy = Mock()
     mock_strategy.universe = loaded
+    mock_strategy.dynamic_universe = None
+    mock_strategy.clock_universe = Mock(return_value=loaded)
     mock_strategy.set_treasury_rates = Mock()
     mock_strategy.indicators = []
     mock_strategy.warm_up_period = 0
@@ -86,8 +89,8 @@ class TestBacktestEngineFactory:
         )
         engine = BacktestEngine.from_config(config)
         mock_data_retriever.assert_called_once_with(use_cache=True)
-        mock_strategy.universe.load.assert_called_once()
-        assert mock_strategy.universe.load.call_args[0][1] == config.bar_interval
+        mock_strategy.universe.prepare.assert_called_once()
+        assert mock_strategy.universe.prepare.call_args[0][1] == config.bar_interval
         mock_options_handler.assert_called_once_with(api_key="test_key", use_free_tier=False)
         mock_create_strategy.assert_called_once()
         call_kwargs = mock_create_strategy.call_args[1]
@@ -138,7 +141,7 @@ class TestBacktestEngineFactory:
             bar_interval=BarTimeInterval.HOUR,
         )
         BacktestEngine.from_config(config)
-        load_args = mock_strategy.universe.load.call_args[0]
+        load_args = mock_strategy.universe.prepare.call_args[0]
         assert load_args[1] == BarTimeInterval.HOUR
 
     @patch("algo_trading_engine.backtest.main.create_strategy_from_args")
@@ -149,7 +152,7 @@ class TestBacktestEngineFactory:
         mock_strategy = _mock_strategy()
         mock_create_strategy.return_value = mock_strategy
         mock_retriever_instance = Mock()
-        mock_strategy.universe.load.side_effect = ValueError("Failed to fetch data for SPY")
+        mock_strategy.universe.prepare.side_effect = ValueError("Failed to fetch data for SPY")
         mock_retriever_instance.load_treasury_rates.return_value = None
         mock_data_retriever.return_value = mock_retriever_instance
         mock_options_handler.return_value = Mock()
@@ -168,7 +171,7 @@ class TestBacktestEngineFactory:
         """Callers such as CLI main and custom_strategy catch SchemaErrors from from_config."""
         mock_strategy = _mock_strategy()
         mock_strategy.options_handler = None
-        mock_strategy.universe.load.side_effect = _schema_errors_from_extra_columns()
+        mock_strategy.universe.prepare.side_effect = _schema_errors_from_extra_columns()
         mock_retriever_instance = Mock()
         mock_retriever_instance.load_treasury_rates.return_value = None
         mock_data_retriever.return_value = mock_retriever_instance
@@ -188,7 +191,7 @@ class TestBacktestEngineFactory:
         """Callers such as CLI main and custom_strategy catch SchemaError from from_config."""
         mock_strategy = _mock_strategy()
         mock_strategy.options_handler = None
-        mock_strategy.universe.load.side_effect = SchemaError(None, None, "missing Close")
+        mock_strategy.universe.prepare.side_effect = SchemaError(None, None, "missing Close")
         mock_retriever_instance = Mock()
         mock_retriever_instance.load_treasury_rates.return_value = None
         mock_data_retriever.return_value = mock_retriever_instance

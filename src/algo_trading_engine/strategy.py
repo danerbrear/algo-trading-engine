@@ -24,8 +24,11 @@ from algo_trading_engine._internal.util.market_clock import market_index, market
 from algo_trading_engine.logging import get_logger
 from algo_trading_engine.vo import TreasuryRates, Universe
 from algo_trading_engine.vo.universe import (
+    DynamicUniverse,
     PostLoadCallback,
+    StaticUniverse,
     UniverseSet,
+    UniverseStore,
     default_ohlcv_schema,
     identity_post_load,
 )
@@ -96,7 +99,7 @@ class Strategy(ABC):
         ) -> None:
             """Close ``position`` at ``exit_price``."""
 
-    universe_set: UniverseSet
+    universe_set: Optional[UniverseSet] = None
 
     # Callables for options trading strategies. Default to a raising stub until injected.
     get_contract_list_for_date: Callable[..., Any] = _NotImplementedCallback()
@@ -114,6 +117,8 @@ class Strategy(ABC):
         stop_loss: float | None = None,
         universal_close_conditions: Optional[Iterable[UniversalCloseCondition]] = None,
         use_snapshot_for_current_bar: bool = False,
+        *,
+        universe_store: Optional[UniverseStore] = None,
     ):
         """
         Initialize the strategy.
@@ -126,6 +131,7 @@ class Strategy(ABC):
             use_snapshot_for_current_bar: When True, current option bars come from the
                 Polygon snapshot. BacktestConfig sets this False and PaperTradingConfig
                 sets this True when a strategy instance is supplied.
+            universe_store: When set, builds ``dynamic_universe`` for per-bar membership.
         """
         self.profit_target = profit_target
         self.stop_loss = stop_loss
@@ -139,14 +145,35 @@ class Strategy(ABC):
         self.indicators: List[Indicator] = []
         self.option_bar_timespan = BarTimeInterval.DAY
 
+        schema = type(self).universe_schema()
+        post_load = self._validated_universe_post_load()
         universe_set = getattr(type(self), "universe_set", None)
-        if not universe_set:
-            raise TypeError(f"{type(self).__name__} must define a non-empty class attribute universe_set")
-        self.universe = Universe(
-            universe_set,
-            schema=type(self).universe_schema(),
-            post_load=self._validated_universe_post_load(),
-        )
+        if universe_set:
+            self.universe: Optional[Universe] = StaticUniverse(
+                universe_set,
+                schema=schema,
+                post_load=post_load,
+            )
+        else:
+            self.universe = None
+        if universe_store is not None:
+            self.dynamic_universe: Optional[Universe] = DynamicUniverse(
+                universe_store,
+                schema=schema,
+                post_load=post_load,
+            )
+        else:
+            self.dynamic_universe = None
+        if self.universe is None and self.dynamic_universe is None:
+            raise TypeError(f"{type(self).__name__} must define universe_set and/or pass universe_store")
+
+    def clock_universe(self) -> Universe:
+        """Universe that supplies the backtest bar calendar."""
+        if self.universe is not None:
+            return self.universe
+        if self.dynamic_universe is not None:
+            return self.dynamic_universe
+        raise ValueError("Strategy has no universe")
 
     @property
     def warm_up_period(self) -> int:
@@ -255,7 +282,7 @@ class Strategy(ABC):
 
         Example:
             strategy = MyStrategy()
-            atr = ATRIndicator(period=14)
+            atr = ATRIndicator(period=14, symbols=["SPY"])
             strategy.add_indicator(atr)
         """
         if not isinstance(indicator, Indicator):
@@ -333,10 +360,10 @@ class Strategy(ABC):
     def get_current_bar_timestamp(self, date: datetime, symbol: str) -> Optional[datetime]:
         """Most recent bar for ``symbol`` at or before ``date``."""
         try:
-            frame = self.universe.frame(symbol)
-        except KeyError:
+            frame = self._frame_for_symbol(symbol)
+        except ValueError:
             return None
-        if frame.empty:
+        if frame is None or frame.empty:
             return None
 
         index = market_index(frame)
@@ -345,10 +372,18 @@ class Strategy(ABC):
 
     def market_frame(self, symbol: str) -> pd.DataFrame:
         """Return the loaded frame for ``symbol``."""
-        try:
-            return self.universe.frame(symbol)
-        except KeyError as exc:
-            raise ValueError(f"No loaded frame for {symbol}") from exc
+        return self._frame_for_symbol(symbol)
+
+    def _frame_for_symbol(self, symbol: str) -> pd.DataFrame:
+        key = symbol.upper()
+        for universe in (self.universe, self.dynamic_universe):
+            if universe is None or key not in universe.symbols:
+                continue
+            try:
+                return universe.frame(key)
+            except KeyError:
+                continue
+        raise ValueError(f"No loaded frame for {symbol}")
 
     def set_plot_config(self, plot_config: Optional["PlotConfig"]) -> None:
         """Set plotting configuration for strategy-driven charts."""
@@ -372,7 +407,7 @@ class Strategy(ABC):
 
         Do not fetch market data here, and do not validate. The base class applies
         ``universe_schema()`` after this callback. ``self.treasury_rates`` is available
-        when engines call ``set_treasury_rates`` before ``universe.load``.
+        when engines call ``set_treasury_rates`` before ``universe.prepare``.
         """
         return identity_post_load
 

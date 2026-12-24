@@ -136,7 +136,7 @@ def test_compute_exit_price_uses_refreshed_leg_quotes():
     strategy.bars[(long_leg.ticker, as_of, BarTimeInterval.DAY)] = _bar(long_leg.ticker, "0.25", 20, as_of)
     dates = pd.date_range("2024-02-15", periods=1)
     data = pd.DataFrame({"Close": [505.0]}, index=dates)
-    load_strategy_frame(strategy, data)
+    load_strategy_frame(strategy, data, symbol="SPY")
     engine = BacktestEngine(
         strategy=strategy,
         initial_capital=10000,

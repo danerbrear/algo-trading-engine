@@ -11,6 +11,7 @@ import pandas as pd
 from pandera.errors import SchemaError, SchemaErrors
 from pandera.pandas import Column, DataFrameSchema
 from algo_trading_engine.strategy import Strategy
+from algo_trading_engine.vo import Universe
 from algo_trading_engine.indicators.indicator import Indicator
 from algo_trading_engine.indicators.average_true_return_indicator import ATRIndicator
 from algo_trading_engine.indicators.sma_indicator import SMAIndicator
@@ -51,7 +52,7 @@ class MockIndicator(Indicator):
     """Mock indicator for testing"""
 
     def __init__(self, name="MockIndicator", should_fail=False, mock_warm_up: int = 5):
-        super().__init__(name=name)
+        super().__init__(name=name, symbols=["SPY"])
         self.update_called = False
         self.update_call_count = 0
         self.last_update_date = None
@@ -88,6 +89,21 @@ class MockIndicator(Indicator):
         return self._value
 
 
+class TestStrategyUniverseValidation:
+    def test_requires_static_or_dynamic_universe(self) -> None:
+        class EmptyStrategy(Strategy):
+            universe_set = None
+
+            def on_new_date(self, date, positions, add_position, remove_position):
+                return None
+
+            def on_end(self, positions, remove_position, date):
+                return None
+
+        with pytest.raises(TypeError, match="universe_set and/or pass universe_store"):
+            EmptyStrategy()
+
+
 class TestStrategyIndicatorInitialization:
     """Test cases for Strategy initialization with indicators"""
 
@@ -109,7 +125,7 @@ class TestStrategyIndicatorInitialization:
         """Test Strategy initialization with multiple indicators using add_indicator"""
         indicator1 = MockIndicator(name="Indicator1")
         indicator2 = MockIndicator(name="Indicator2")
-        indicator3 = ATRIndicator(period=14)
+        indicator3 = ATRIndicator(period=14, symbols=["SPY"])
         strategy = ConcreteTestStrategy()
         strategy.add_indicator(indicator1)
         strategy.add_indicator(indicator2)
@@ -121,7 +137,7 @@ class TestStrategyIndicatorInitialization:
 
     def test_strategy_init_with_atr_indicator(self):
         """Test Strategy initialization with real ATRIndicator"""
-        atr = ATRIndicator(period=14, period_unit=BarTimeInterval.DAY)
+        atr = ATRIndicator(period=14, symbols=["SPY"], period_unit=BarTimeInterval.DAY)
         strategy = ConcreteTestStrategy()
         strategy.add_indicator(atr)
         assert len(strategy.indicators) == 1
@@ -152,13 +168,13 @@ class TestStrategyWarmUpPeriod:
         from algo_trading_engine.indicators.sma_indicator import SMAIndicator
 
         strategy = ConcreteTestStrategy()
-        strategy.add_indicator(SMAIndicator(period=15))
-        strategy.add_indicator(SMAIndicator(period=30))
+        strategy.add_indicator(SMAIndicator(period=15, symbols=["SPY"]))
+        strategy.add_indicator(SMAIndicator(period=30, symbols=["SPY"]))
         assert strategy.warm_up_period == 30
 
     def test_warm_up_period_with_atr(self):
         strategy = ConcreteTestStrategy()
-        strategy.add_indicator(ATRIndicator(period=14))
+        strategy.add_indicator(ATRIndicator(period=14, symbols=["SPY"]))
         assert strategy.warm_up_period == 15
 
 
@@ -182,35 +198,35 @@ class TestStrategyWithATRIndicator:
 
     def test_strategy_updates_atr_indicator(self):
         """Test Strategy successfully updates ATRIndicator"""
-        atr = ATRIndicator(period=5)
+        atr = ATRIndicator(period=5, symbols=["SPY"])
         strategy = ConcreteTestStrategy()
         strategy.add_indicator(atr)
         strategy.add_indicator(atr)
         data = self.create_sample_data()
-        load_strategy_frame(strategy, data)
+        load_strategy_frame(strategy, data, symbol="SPY")
         atr.update(datetime(2024, 1, 6), data)
         assert atr.value is not None
         assert atr.value > 0
 
     def test_strategy_atr_insufficient_data_noops_without_error(self):
         """Before period+1 bars exist, ATR update is a no-op."""
-        atr = ATRIndicator(period=14)
+        atr = ATRIndicator(period=14, symbols=["SPY"])
         strategy = ConcreteTestStrategy()
         strategy.add_indicator(atr)
         data = self.create_sample_data(num_days=5)
-        load_strategy_frame(strategy, data)
+        load_strategy_frame(strategy, data, symbol="SPY")
         atr.update(datetime(2024, 1, 5), data)
         assert atr.value is None
 
     def test_strategy_multiple_indicators_including_atr(self):
         """Test Strategy with multiple indicators including ATR"""
         mock_indicator = MockIndicator(name="MockIndicator")
-        atr = ATRIndicator(period=5)
+        atr = ATRIndicator(period=5, symbols=["SPY"])
         strategy = ConcreteTestStrategy()
         strategy.add_indicator(mock_indicator)
         strategy.add_indicator(atr)
         data = self.create_sample_data()
-        load_strategy_frame(strategy, data)
+        load_strategy_frame(strategy, data, symbol="SPY")
         as_of = datetime(2024, 1, 6)
         mock_indicator.update(as_of, data)
         atr.update(as_of, data)
@@ -219,11 +235,11 @@ class TestStrategyWithATRIndicator:
 
     def test_strategy_atr_values_update_progressively(self):
         """Test ATR values update correctly across multiple calls"""
-        atr = ATRIndicator(period=3)
+        atr = ATRIndicator(period=3, symbols=["SPY"])
         strategy = ConcreteTestStrategy()
         strategy.add_indicator(atr)
         data = self.create_sample_data()
-        load_strategy_frame(strategy, data)
+        load_strategy_frame(strategy, data, symbol="SPY")
         atr.update(datetime(2024, 1, 4), data)
         atr_value_day4 = atr.value
         atr.update(datetime(2024, 1, 5), data)
@@ -256,18 +272,18 @@ class TestStrategyOnNewDateWithIndicators:
         indicator = MockIndicator()
         strategy = ConcreteTestStrategy()
         strategy.add_indicator(indicator)
-        load_strategy_frame(strategy, self.create_sample_data())
+        load_strategy_frame(strategy, self.create_sample_data(), symbol="SPY")
         strategy.on_new_date(datetime(2024, 1, 10), (), Mock(), Mock())
         assert indicator.update_called is False
         assert strategy.on_new_date_called is True
 
     def test_on_new_date_reads_precomputed_atr(self):
         """on_new_date uses the series written before the run starts."""
-        atr = ATRIndicator(period=5)
+        atr = ATRIndicator(period=5, symbols=["SPY"])
         strategy = ConcreteTestStrategy()
         strategy.add_indicator(atr)
         data = self.create_sample_data()
-        load_strategy_frame(strategy, data)
+        load_strategy_frame(strategy, data, symbol="SPY")
         _engine_precompute(strategy, data)
         assert atr.value is not None
         strategy.on_new_date(datetime(2024, 1, 6), (), Mock(), Mock())
@@ -317,10 +333,10 @@ class TestStrategyIndicatorAccessInStrategy:
 
     def test_strategy_can_access_indicator_value(self):
         """Test strategy can access and use indicator values"""
-        atr = ATRIndicator(period=3)
+        atr = ATRIndicator(period=3, symbols=["SPY"])
         strategy = self.StrategyUsingIndicator(atr)
         data = self.create_volatile_data()
-        load_strategy_frame(strategy, data)
+        load_strategy_frame(strategy, data, symbol="SPY")
         _engine_precompute(strategy, data)
         strategy.on_new_date(datetime(2024, 1, 4), (), Mock(), Mock())
         assert strategy.current_atr is not None
@@ -328,10 +344,10 @@ class TestStrategyIndicatorAccessInStrategy:
 
     def test_strategy_uses_indicator_in_decision_logic(self):
         """Test strategy uses indicator value in trading decisions"""
-        atr = ATRIndicator(period=3)
+        atr = ATRIndicator(period=3, symbols=["SPY"])
         strategy = self.StrategyUsingIndicator(atr)
         data = self.create_volatile_data()
-        load_strategy_frame(strategy, data)
+        load_strategy_frame(strategy, data, symbol="SPY")
         _engine_precompute(strategy, data)
         strategy.on_new_date(datetime(2024, 1, 4), (), Mock(), Mock())
         assert strategy.signal_generated is True
@@ -359,8 +375,11 @@ class TestStrategyUniverseFrame:
             },
             index=dates,
         )
-        load_strategy_frame(strategy, data)
-        frame = strategy.universe.frame("SPY")
+        load_strategy_frame(strategy, data, symbol="SPY")
+        universe = strategy.universe
+        if universe is None:
+            raise ValueError("Strategy has no universe")
+        frame = universe.frame("SPY")
         pd.testing.assert_frame_equal(frame[data.columns], data, check_dtype=False)
         indicator.update(datetime(2024, 1, 5), data)
         assert indicator.last_update_data is data
@@ -386,7 +405,7 @@ class TestStrategyIndicatorEdgeCases:
             },
             index=dates,
         )
-        load_strategy_frame(strategy, data)
+        load_strategy_frame(strategy, data, symbol="SPY")
         new_indicator.update(datetime(2024, 1, 5), data)
         assert new_indicator.update_called is True
 
@@ -397,7 +416,7 @@ class TestStrategyGetIndicator:
     def test_get_indicator_returns_correct_indicator(self):
         """Test get_indicator returns the correct indicator by type"""
         mock_indicator = MockIndicator(name="MockIndicator")
-        atr = ATRIndicator(period=14)
+        atr = ATRIndicator(period=14, symbols=["SPY"])
         strategy = ConcreteTestStrategy()
         strategy.add_indicator(mock_indicator)
         strategy.add_indicator(atr)
@@ -416,8 +435,8 @@ class TestStrategyGetIndicator:
 
     def test_get_indicator_returns_first_match_with_multiple_same_type(self):
         """Test get_indicator returns first match when multiple of same type"""
-        atr1 = ATRIndicator(period=14)
-        atr2 = ATRIndicator(period=20)
+        atr1 = ATRIndicator(period=14, symbols=["SPY"])
+        atr2 = ATRIndicator(period=20, symbols=["SPY"])
         strategy = ConcreteTestStrategy()
         strategy.add_indicator(atr1)
         strategy.add_indicator(atr2)
@@ -434,7 +453,7 @@ class TestStrategyGetIndicator:
 
     def test_get_indicator_usage_in_strategy(self):
         """Test practical usage of get_indicator in strategy logic"""
-        atr = ATRIndicator(period=5)
+        atr = ATRIndicator(period=5, symbols=["SPY"])
         strategy = ConcreteTestStrategy()
         strategy.add_indicator(atr)
         dates = pd.date_range(start="2024-01-01", periods=10, freq="D")
@@ -448,7 +467,7 @@ class TestStrategyGetIndicator:
             },
             index=dates,
         )
-        load_strategy_frame(strategy, data)
+        load_strategy_frame(strategy, data, symbol="SPY")
         atr.update(datetime(2024, 1, 6), data)
         retrieved_atr = strategy.get_indicator(ATRIndicator)
         assert retrieved_atr is not None
@@ -480,8 +499,8 @@ class TestStrategyGetIndicatorByName:
     def test_disambiguates_multiple_same_type_indicators(self):
         from algo_trading_engine.indicators.sma_indicator import SMAIndicator
 
-        sma_20 = SMAIndicator(period=20)
-        sma_50 = SMAIndicator(period=50)
+        sma_20 = SMAIndicator(period=20, symbols=["SPY"])
+        sma_50 = SMAIndicator(period=50, symbols=["SPY"])
         strategy = ConcreteTestStrategy()
         strategy.add_indicator(sma_20)
         strategy.add_indicator(sma_50)
@@ -489,7 +508,7 @@ class TestStrategyGetIndicatorByName:
         assert strategy.get_indicator_by_name("SMA_50") is sma_50
 
     def test_works_alongside_get_indicator(self):
-        atr = ATRIndicator(period=14)
+        atr = ATRIndicator(period=14, symbols=["SPY"])
         mock = MockIndicator(name="Custom")
         strategy = ConcreteTestStrategy()
         strategy.add_indicator(atr)
@@ -506,7 +525,7 @@ class TestStrategyAddIndicator:
         """Test adding an indicator to empty indicators list"""
         strategy = ConcreteTestStrategy()
         assert len(strategy.indicators) == 0
-        atr = ATRIndicator(period=14)
+        atr = ATRIndicator(period=14, symbols=["SPY"])
         strategy.add_indicator(atr)
         assert len(strategy.indicators) == 1
         assert strategy.indicators[0] is atr
@@ -517,7 +536,7 @@ class TestStrategyAddIndicator:
         strategy = ConcreteTestStrategy()
         strategy.add_indicator(mock_indicator)
         assert len(strategy.indicators) == 1
-        atr = ATRIndicator(period=14)
+        atr = ATRIndicator(period=14, symbols=["SPY"])
         strategy.add_indicator(atr)
         assert len(strategy.indicators) == 2
         assert strategy.indicators[0] is mock_indicator
@@ -526,8 +545,8 @@ class TestStrategyAddIndicator:
     def test_add_multiple_indicators(self):
         """Test adding multiple indicators sequentially"""
         strategy = ConcreteTestStrategy()
-        atr1 = ATRIndicator(period=14)
-        atr2 = ATRIndicator(period=20)
+        atr1 = ATRIndicator(period=14, symbols=["SPY"])
+        atr2 = ATRIndicator(period=20, symbols=["SPY"])
         mock_indicator = MockIndicator(name="MockIndicator")
         strategy.add_indicator(atr1)
         strategy.add_indicator(atr2)
@@ -550,7 +569,7 @@ class TestStrategyAddIndicator:
     def test_add_indicator_then_retrieve_with_get_indicator(self):
         """Test adding indicator and then retrieving it with get_indicator"""
         strategy = ConcreteTestStrategy()
-        atr = ATRIndicator(period=14)
+        atr = ATRIndicator(period=14, symbols=["SPY"])
         strategy.add_indicator(atr)
         retrieved_atr = strategy.get_indicator(ATRIndicator)
         assert retrieved_atr is atr
@@ -560,7 +579,7 @@ class TestStrategyAddIndicator:
     def test_add_indicator_then_update_works(self):
         """Test that added indicator gets updated correctly"""
         strategy = ConcreteTestStrategy()
-        atr = ATRIndicator(period=5)
+        atr = ATRIndicator(period=5, symbols=["SPY"])
         strategy.add_indicator(atr)
         dates = pd.date_range(start="2024-01-01", periods=10, freq="D")
         data = pd.DataFrame(
@@ -573,7 +592,7 @@ class TestStrategyAddIndicator:
             },
             index=dates,
         )
-        load_strategy_frame(strategy, data)
+        load_strategy_frame(strategy, data, symbol="SPY")
         assert atr.value is None
         atr.update(datetime(2024, 1, 6), data)
         assert atr.value is not None
@@ -587,7 +606,7 @@ class TestStrategyAddIndicator:
 
             def __init__(self):
                 super().__init__()
-                self.add_indicator(ATRIndicator(period=14))
+                self.add_indicator(ATRIndicator(period=14, symbols=["SPY"]))
                 self.add_indicator(MockIndicator(name="Mock"))
 
             def on_new_date(self, date, positions, add_position, remove_position):
@@ -648,11 +667,18 @@ class _PrecomputeTestEngine(TradingEngine):
         raise NotImplementedError
 
 
+def _require_universe(strategy: Strategy) -> Universe:
+    universe = strategy.universe
+    if universe is None:
+        raise ValueError("Strategy has no universe")
+    return universe
+
+
 def _engine_precompute(strategy: Strategy, data: pd.DataFrame) -> None:
     if data is not None and not data.empty:
-        load_strategy_frame(strategy, data)
+        load_strategy_frame(strategy, data, symbol="SPY")
     config = PaperTradingConfig(strategy_type="credit_spread")
-    _PrecomputeTestEngine(strategy, strategy.universe, config)
+    _PrecomputeTestEngine(strategy, _require_universe(strategy), config)
 
 
 class TestEnginePrecomputeIndicators:
@@ -660,31 +686,31 @@ class TestEnginePrecomputeIndicators:
 
     def test_raises_when_no_data(self):
         strategy = ConcreteTestStrategy()
-        strategy.add_indicator(ATRIndicator(period=3))
+        strategy.add_indicator(ATRIndicator(period=3, symbols=["SPY"]))
         config = PaperTradingConfig(strategy_type="credit_spread")
         with pytest.raises(ValueError, match="Cannot precompute indicators without data"):
-            _PrecomputeTestEngine(strategy, strategy.universe, config)
+            _PrecomputeTestEngine(strategy, _require_universe(strategy), config)
 
     def test_raises_when_empty_data(self):
         strategy = ConcreteTestStrategy()
-        strategy.add_indicator(ATRIndicator(period=3))
+        strategy.add_indicator(ATRIndicator(period=3, symbols=["SPY"]))
         config = PaperTradingConfig(strategy_type="credit_spread")
         with pytest.raises(ValueError, match="Cannot precompute indicators without data"):
-            _PrecomputeTestEngine(strategy, strategy.universe, config)
+            _PrecomputeTestEngine(strategy, _require_universe(strategy), config)
 
     def test_no_op_when_no_indicators(self):
         strategy = ConcreteTestStrategy()
-        load_strategy_frame(strategy, _hourly_ohlcv())
-        _engine_precompute(strategy, strategy.universe.frame("SPY"))
+        load_strategy_frame(strategy, _hourly_ohlcv(), symbol="SPY")
+        _engine_precompute(strategy, _require_universe(strategy).frame("SPY"))
 
     def test_multiple_indicators_all_precomputed(self):
-        atr = ATRIndicator(period=3)
-        sma = SMAIndicator(period=5, period_unit=BarTimeInterval.HOUR)
+        atr = ATRIndicator(period=3, symbols=["SPY"])
+        sma = SMAIndicator(period=5, symbols=["SPY"], period_unit=BarTimeInterval.HOUR)
         strategy = ConcreteTestStrategy()
         strategy.add_indicator(atr)
         strategy.add_indicator(sma)
         data = _hourly_ohlcv()
-        load_strategy_frame(strategy, data)
+        load_strategy_frame(strategy, data, symbol="SPY")
         _engine_precompute(strategy, data)
         test_bar = _as_datetime(data.index[6])
         assert atr.get_value_at(test_bar) is not None
@@ -696,32 +722,32 @@ class TestEnginePrecomputeBacktestParity:
 
     def test_atr_values_match_backtest_iteration(self):
         data = _hourly_ohlcv()
-        atr_bt = ATRIndicator(period=3)
+        atr_bt = ATRIndicator(period=3, symbols=["SPY"])
         bt = ConcreteTestStrategy()
         bt.add_indicator(atr_bt)
-        load_strategy_frame(bt, data)
+        load_strategy_frame(bt, data, symbol="SPY")
         for date in data.index:
             atr_bt.update(date, data)
-        atr_pc = ATRIndicator(period=3)
+        atr_pc = ATRIndicator(period=3, symbols=["SPY"])
         pt = ConcreteTestStrategy()
         pt.add_indicator(atr_pc)
-        load_strategy_frame(pt, data)
+        load_strategy_frame(pt, data, symbol="SPY")
         _engine_precompute(pt, data)
         for bar in data.index[atr_bt.warm_up_period - 1 :]:
             assert atr_bt.get_value_at(bar) == pytest.approx(atr_pc.get_value_at(bar))
 
     def test_sma_values_match_backtest_iteration(self):
         data = _hourly_ohlcv()
-        sma_bt = SMAIndicator(period=5, period_unit=BarTimeInterval.HOUR)
+        sma_bt = SMAIndicator(period=5, symbols=["SPY"], period_unit=BarTimeInterval.HOUR)
         bt = ConcreteTestStrategy()
         bt.add_indicator(sma_bt)
-        load_strategy_frame(bt, data)
+        load_strategy_frame(bt, data, symbol="SPY")
         for date in data.index:
             sma_bt.update(date, data)
-        sma_pc = SMAIndicator(period=5, period_unit=BarTimeInterval.HOUR)
+        sma_pc = SMAIndicator(period=5, symbols=["SPY"], period_unit=BarTimeInterval.HOUR)
         pt = ConcreteTestStrategy()
         pt.add_indicator(sma_pc)
-        load_strategy_frame(pt, data)
+        load_strategy_frame(pt, data, symbol="SPY")
         _engine_precompute(pt, data)
         for bar in data.index[sma_bt.warm_up_period - 1 :]:
             assert sma_bt.get_value_at(bar) == pytest.approx(sma_pc.get_value_at(bar))
@@ -745,6 +771,8 @@ class TestStrategyHistoricalLookupWithWarmUp:
             super().on_new_date(date, positions, add_position, remove_position)
             atr = self.indicators[0]
             self.current_atr_value = atr.get_value_at(date)
+            if self.universe is None:
+                raise ValueError(f"{type(self).__name__} has no static universe")
             data = self.universe.frame("SPY")
             bar_idx = data.index.get_loc(date)
             assert isinstance(bar_idx, int)
@@ -756,10 +784,10 @@ class TestStrategyHistoricalLookupWithWarmUp:
             pass
 
     def test_backtest_iteration_historical_lookup_succeeds(self):
-        atr = ATRIndicator(period=3)
+        atr = ATRIndicator(period=3, symbols=["SPY"])
         data = _hourly_ohlcv()
         strategy = self._LookbackStrategy(atr, lookback_bars=4)
-        load_strategy_frame(strategy, data)
+        load_strategy_frame(strategy, data, symbol="SPY")
         _engine_precompute(strategy, data)
         for date in data.index:
             strategy.on_new_date(date, (), Mock(), Mock())
@@ -767,29 +795,29 @@ class TestStrategyHistoricalLookupWithWarmUp:
         assert strategy.historical_atr_value is not None
 
     def test_single_on_new_date_without_precompute_lookup_returns_none(self):
-        atr = ATRIndicator(period=3)
+        atr = ATRIndicator(period=3, symbols=["SPY"])
         data = _hourly_ohlcv()
         strategy = self._LookbackStrategy(atr, lookback_bars=4)
-        load_strategy_frame(strategy, data)
+        load_strategy_frame(strategy, data, symbol="SPY")
         strategy.on_new_date(_as_datetime(data.index[-1]), (), Mock(), Mock())
         assert strategy.current_atr_value is None
         assert strategy.historical_atr_value is None
 
     def test_precompute_then_single_on_new_date_historical_lookup_succeeds(self):
-        atr = ATRIndicator(period=3)
+        atr = ATRIndicator(period=3, symbols=["SPY"])
         data = _hourly_ohlcv()
         strategy = self._LookbackStrategy(atr, lookback_bars=4)
-        load_strategy_frame(strategy, data)
+        load_strategy_frame(strategy, data, symbol="SPY")
         _engine_precompute(strategy, data)
         strategy.on_new_date(_as_datetime(data.index[-1]), (), Mock(), Mock())
         assert strategy.current_atr_value is not None
         assert strategy.historical_atr_value is not None
 
     def test_daily_bars_without_warmup_historical_lookup_returns_none(self):
-        atr = ATRIndicator(period=5)
+        atr = ATRIndicator(period=5, symbols=["SPY"])
         data = _daily_ohlcv(20)
         strategy = self._LookbackStrategy(atr, lookback_bars=4)
-        load_strategy_frame(strategy, data)
+        load_strategy_frame(strategy, data, symbol="SPY")
         strategy.on_new_date(_as_datetime(data.index[-1]), (), Mock(), Mock())
         assert strategy.current_atr_value is None
         assert strategy.historical_atr_value is None
@@ -800,8 +828,11 @@ class TestStrategyUniverseSchema:
 
     def test_default_schema_accepts_ohlcv(self):
         strategy = ConcreteTestStrategy()
-        load_strategy_frame(strategy, _daily_ohlcv(5))
-        assert not strategy.universe.frame("SPY").empty
+        load_strategy_frame(strategy, _daily_ohlcv(5), symbol="SPY")
+        universe = strategy.universe
+        if universe is None:
+            raise ValueError("Strategy has no universe")
+        assert not universe.frame("SPY").empty
 
     def test_override_requires_declared_columns(self):
         class SchemaOverrideStrategy(ConcreteTestStrategy):
@@ -821,13 +852,16 @@ class TestStrategyUniverseSchema:
                 )
 
         strategy = SchemaOverrideStrategy()
+        universe = strategy.universe
+        if universe is None:
+            raise ValueError("Strategy has no universe")
         with pytest.raises(SchemaError):
-            strategy.universe.replace("SPY", _daily_ohlcv(5))
+            universe.replace("SPY", _daily_ohlcv(5))
 
         frame = _daily_ohlcv(5)
         frame["SMA_20"] = frame["Close"].rolling(window=2, min_periods=1).mean()
-        strategy.universe.replace("SPY", frame)
-        assert "SMA_20" in strategy.universe.frame("SPY").columns
+        universe.replace("SPY", frame)
+        assert "SMA_20" in universe.frame("SPY").columns
 
     def test_on_universe_load_complete_does_not_validate(self):
         callback = ConcreteTestStrategy().on_universe_load_complete()
@@ -851,6 +885,9 @@ class TestStrategyUniverseSchema:
                 return post_load
 
         strategy = EnrichOnlyStrategy()
+        universe = strategy.universe
+        if universe is None:
+            raise ValueError("Strategy has no universe")
         invalid = pd.DataFrame({"NotAColumn": [1.0, 2.0, 3.0]})
         with pytest.raises((SchemaError, SchemaErrors)):
-            strategy.universe.replace("SPY", invalid)
+            universe.replace("SPY", invalid)

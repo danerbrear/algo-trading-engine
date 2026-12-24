@@ -42,16 +42,19 @@ class TestVelocityLivePrice(unittest.TestCase):
 
     def test_get_current_bar_timestamp_snaps_to_last_bar(self):
         strategy = self._strategy()
-        load_strategy_frame(strategy, self.test_data.copy())
+        load_strategy_frame(strategy, self.test_data.copy(), symbol="SPY")
         bar_ts = strategy.get_current_bar_timestamp(self.run_date, "SPY")
         self.assertEqual(bar_ts, self.bar_date.to_pydatetime())
 
     def test_has_buy_signal_does_not_append_rows(self):
         strategy = self._strategy()
-        load_strategy_frame(strategy, self.test_data.copy())
-        data_before = strategy.universe.frame("SPY")
+        load_strategy_frame(strategy, self.test_data.copy(), symbol="SPY")
+        universe = strategy.universe
+        if universe is None:
+            raise ValueError("Strategy has no universe")
+        data_before = universe.frame("SPY")
         length_before = len(data_before)
         with patch.object(strategy, "_check_trend_success", return_value=(False, 0, 0.0)):
             strategy._has_buy_signal(self.run_date, "SPY")
-        data_after = strategy.universe.frame("SPY")
+        data_after = universe.frame("SPY")
         self.assertEqual(len(data_after), length_before)

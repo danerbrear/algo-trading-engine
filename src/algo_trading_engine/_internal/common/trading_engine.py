@@ -90,13 +90,8 @@ class TradingEngine(ABC):
 
     @property
     def universe(self) -> Universe:
-        """Loaded market data for all symbols in the engine universe."""
+        """Clock universe used for the bar calendar (static when present)."""
         return self._universe
-
-    @property
-    def data(self) -> pd.DataFrame:
-        """Primary symbol frame (first symbol in the universe)."""
-        return self._universe.frame(self._universe.symbols[0])
 
     @property
     @abstractmethod
@@ -141,23 +136,28 @@ class TradingEngine(ABC):
         """
 
     def precompute_indicators(self) -> None:
-        """Vectorized indicator fill for all bars in each universe symbol frame."""
+        """Vectorized indicator fill from the static universe frames per indicator symbols."""
         if not self._strategy.indicators:
             return
+        static = self._strategy.universe
+        if static is None:
+            return
         bar_count = 0
-        for symbol in self._universe.symbols:
-            try:
-                frame = self._universe.frame(symbol)
-            except KeyError as exc:
-                raise ValueError(f"Cannot precompute indicators without data for {symbol}") from exc
-            if frame.empty:
-                raise ValueError(f"Cannot precompute indicators without data for {symbol}")
-            for indicator in self._strategy.indicators:
+        symbol_count = 0
+        for indicator in self._strategy.indicators:
+            for symbol in indicator.symbols:
+                try:
+                    frame = static.frame(symbol)
+                except KeyError as exc:
+                    raise ValueError(f"Cannot precompute indicators without data for {symbol}") from exc
+                if frame.empty:
+                    raise ValueError(f"Cannot precompute indicators without data for {symbol}")
                 indicator.precompute(frame)
-            bar_count += len(frame)
+                bar_count += len(frame)
+                symbol_count += 1
         get_logger().info(
             f"Indicator precompute complete: {len(self._strategy.indicators)} indicator(s), "
-            f"{bar_count} bar(s) across {len(self._universe.symbols)} symbol(s)"
+            f"{bar_count} bar(s) across {symbol_count} symbol(s)"
         )
 
     def get_current_volumes_for_position(self, position: Position, date: Optional[datetime] = None) -> list[int | None]:
@@ -289,17 +289,31 @@ class TradingEngine(ABC):
                 raise ValueError("Failed to fetch live price from DataRetriever.")
         else:
             # Historical date - return Close price from data
-            if self._strategy.universe is None:
+            frame = self._strategy_frame(symbol)
+            if frame is None:
                 return None
             try:
-                frame = self._strategy.universe.frame(symbol)
                 return float(frame.loc[date]["Close"])
             except (KeyError, IndexError):
                 try:
-                    frame = self._strategy.universe.frame(symbol)
                     return float(frame.loc[frame.index <= date]["Close"].iloc[-1])
                 except (IndexError, KeyError) as e:
                     raise ValueError(f"Could not find price data for date {date.date()}") from e
+
+    def _strategy_frame(self, symbol: str) -> Optional[pd.DataFrame]:
+        static = self._strategy.universe
+        if static is not None:
+            try:
+                return static.frame(symbol)
+            except KeyError:
+                pass
+        dynamic = self._strategy.dynamic_universe
+        if dynamic is not None:
+            try:
+                return dynamic.frame(symbol)
+            except KeyError:
+                pass
+        return None
 
     def _should_close_due_to_assignment(self, position: Position, date: datetime) -> bool:
         if UniversalCloseCondition.ASSIGNMENT not in self.strategy.universal_close_conditions:
