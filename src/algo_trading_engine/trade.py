@@ -65,7 +65,10 @@ class PaperTradingEngine(TradingEngine):
         """
         if strategy.universe is None and strategy.dynamic_universe is None:
             raise ValueError("Strategy has no universe")
-        super().__init__(strategy, strategy.clock_universe(), config=config, bar_interval=config.bar_interval)
+        clock_universe = strategy.universe if strategy.universe is not None else strategy.dynamic_universe
+        if clock_universe is None:
+            raise ValueError("Strategy has no universe")
+        super().__init__(strategy, clock_universe, config=config, bar_interval=config.bar_interval)
 
         self._positions: List["Position"] = []
         self._closed_positions: List[dict] = []

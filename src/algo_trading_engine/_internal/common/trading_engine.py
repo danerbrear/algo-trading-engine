@@ -160,23 +160,23 @@ class TradingEngine(ABC):
             f"{bar_count} bar(s) across {symbol_count} symbol(s)"
         )
 
-    def get_current_volumes_for_position(self, position: Position, date: Optional[datetime] = None) -> list[int | None]:
+    def get_current_volumes_for_position(
+        self, position: Position, date: Optional[datetime] = None
+    ) -> list[Optional[int]]:
         """
         Return the volume already stored on each leg.
 
         ``Strategy._update_positions`` refreshes those volumes for ``date`` before
         close checks, so this does not fetch another option bar.
         """
-        if not getattr(position, "legs", None):
+        current_volumes = position.stored_volumes()
+        if not current_volumes:
             return []
 
-        current_volumes: list[Optional[int]] = []
         as_of = date.date() if date is not None else None
-        for option in position.legs:
-            volume = getattr(option, "volume", None)
+        for volume in current_volumes:
             if volume is None:
-                get_logger().warning(f"No volume on {getattr(option, 'ticker', option)} for {as_of}")
-            current_volumes.append(volume)
+                get_logger().warning(f"No volume on {position} for {as_of}")
         return current_volumes
 
     def compute_exit_price(self, position: Position, date: datetime) -> Optional[float]:
@@ -193,10 +193,6 @@ class TradingEngine(ABC):
             Exit price or None if unavailable
         """
         try:
-            if not position.legs:
-                get_logger().warning("Position has no legs")
-                return None
-
             underlying_price = self.strategy.get_current_underlying_price(
                 date,
                 position.symbol,
@@ -242,9 +238,7 @@ class TradingEngine(ABC):
                 remove_position(date, position, close_price, underlying_price, current_volumes)
 
             if self._should_close_due_to_assignment(position, date):
-                get_logger().info(
-                    f"Position {str(position)} expired or near expiration (days to exp: {position.get_days_to_expiration(date)})"
-                )
+                get_logger().info(f"Position {str(position)} expired or near expiration")
                 close_position(0.0, current_underlying_price)
             elif self._should_close_due_to_profit_target(position, exit_price):
                 get_logger().info(f"Profit target hit for {str(position)} at exit {exit_price}")
@@ -291,14 +285,10 @@ class TradingEngine(ABC):
             # Historical date - return Close price from data
             frame = self._strategy_frame(symbol)
             if frame is None:
+                frame = self._fetch_historical_frame(symbol, date)
+            if frame is None:
                 return None
-            try:
-                return float(frame.loc[date]["Close"])
-            except (KeyError, IndexError):
-                try:
-                    return float(frame.loc[frame.index <= date]["Close"].iloc[-1])
-                except (IndexError, KeyError) as e:
-                    raise ValueError(f"Could not find price data for date {date.date()}") from e
+            return self._close_from_frame(frame, date)
 
     def _strategy_frame(self, symbol: str) -> Optional[pd.DataFrame]:
         static = self._strategy.universe
@@ -315,11 +305,42 @@ class TradingEngine(ABC):
                 pass
         return None
 
+    def _fetch_historical_frame(self, symbol: str, date: datetime) -> Optional[pd.DataFrame]:
+        """Fetch the bar for a symbol that is no longer in the loaded universe."""
+        if self.bar_interval is None:
+            return None
+        use_cache = True
+        config = self._config
+        if config is not None and hasattr(config, "use_cache"):
+            use_cache = config.use_cache
+        session_date = date.strftime(DateFormats.ISO_DATE)
+        try:
+            fetched = DataRetriever(use_cache=use_cache).fetch_data_for_period(
+                symbol,
+                self.bar_interval,
+                session_date,
+                session_date,
+            )
+        except ValueError:
+            return None
+        if fetched is None or fetched.empty:
+            return None
+        return fetched
+
+    def _close_from_frame(self, frame: pd.DataFrame, date: datetime) -> float:
+        try:
+            return float(frame.loc[date]["Close"])
+        except (KeyError, IndexError):
+            try:
+                return float(frame.loc[frame.index <= date]["Close"].iloc[-1])
+            except (IndexError, KeyError) as e:
+                raise ValueError(f"Could not find price data for date {date.date()}") from e
+
     def _should_close_due_to_assignment(self, position: Position, date: datetime) -> bool:
         if UniversalCloseCondition.ASSIGNMENT not in self.strategy.universal_close_conditions:
             return False
         try:
-            return position.get_days_to_expiration(date) < 1
+            return position.is_expired(date)
         except Exception:
             return False
 

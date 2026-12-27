@@ -167,14 +167,6 @@ class Strategy(ABC):
         if self.universe is None and self.dynamic_universe is None:
             raise TypeError(f"{type(self).__name__} must define universe_set and/or pass universe_store")
 
-    def clock_universe(self) -> Universe:
-        """Universe that supplies the backtest bar calendar."""
-        if self.universe is not None:
-            return self.universe
-        if self.dynamic_universe is not None:
-            return self.dynamic_universe
-        raise ValueError("Strategy has no universe")
-
     @property
     def warm_up_period(self) -> int:
         """
@@ -459,25 +451,10 @@ class Strategy(ABC):
         """
         updated = True
         for position in positions:
-            refreshed_legs: list = []
-            for option in position.legs:
-                try:
-                    bar = self.get_current_option_bar(
-                        position.symbol,
-                        option.ticker,
-                        date,
-                        timespan=self.option_bar_timespan,
-                    )
-                except Exception as exc:
-                    get_logger().warning(f"Error refreshing {getattr(option, 'ticker', option)} on {date}: {exc}")
-                    refreshed_legs.append(option)
-                    updated = False
-                    continue
-                if bar is None:
-                    get_logger().warning(f"No option bar for {getattr(option, 'ticker', option)} on {date.date()}")
-                    refreshed_legs.append(option)
-                    updated = False
-                    continue
-                refreshed_legs.append(option.set_bar_data(bar))
-            position.legs = refreshed_legs
+            if not position.refresh_quotes(
+                date,
+                self.get_current_option_bar,
+                timespan=self.option_bar_timespan,
+            ):
+                updated = False
         return updated

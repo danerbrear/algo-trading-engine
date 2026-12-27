@@ -7,7 +7,7 @@ from typing import List, Optional, Sequence
 from algo_trading_engine._internal.util.market_clock import market_now, to_market_time
 from algo_trading_engine._internal.util.date_formats import DateFormats
 from algo_trading_engine.strategy import Strategy
-from algo_trading_engine.vo import Position, create_position
+from algo_trading_engine.vo import OptionPosition, Position, create_position
 from algo_trading_engine.enums import StrategyType
 from algo_trading_engine.database.decision_store import DecisionStore, generate_decision_id
 from algo_trading_engine.dto import DecisionResponseDTO, ProposedPositionRequestDTO
@@ -117,7 +117,7 @@ class InteractiveStrategyRecommender:
                 pnl_pct = None
             try:
                 days_held = position.get_days_held(date)
-                dte = position.get_days_to_expiration(date)
+                dte = position.get_days_to_expiration(date) if isinstance(position, OptionPosition) else None
             except Exception:
                 days_held = None
                 dte = None
@@ -166,7 +166,7 @@ class InteractiveStrategyRecommender:
     def _process_open_recommendation(self, position: Position) -> Optional[DecisionResponseDTO]:
         """Process a captured open position recommendation."""
         # Extract the recommendation details from the created position
-        if not position.legs or len(position.legs) != 2:
+        if not isinstance(position, OptionPosition) or len(position.legs) != 2:
             return None
 
         atm_option, otm_option = position.legs
@@ -381,7 +381,7 @@ class InteractiveStrategyRecommender:
         """Prompt per leg, defaulting to the quote refreshed onto the position."""
         del date
         try:
-            if not position.legs or len(position.legs) != 2:
+            if not isinstance(position, OptionPosition) or len(position.legs) != 2:
                 get_logger().warning("Position doesn't have valid legs")
                 return None
 
@@ -405,7 +405,7 @@ class InteractiveStrategyRecommender:
     def _get_exit_price_for_status(self, position: Position, date: datetime) -> Optional[float]:
         """Get exit price for status display without prompting user."""
         try:
-            if not position.legs or len(position.legs) != 2:
+            if not isinstance(position, OptionPosition) or len(position.legs) != 2:
                 return None
 
             underlying_price = self.strategy.get_current_underlying_price(date, position.symbol)

@@ -324,7 +324,6 @@ class TestPaperTradingEngineFromConfig:
         mock_strategy = MagicMock()
         mock_strategy.universe = loaded
         mock_strategy.dynamic_universe = None
-        mock_strategy.clock_universe = Mock(return_value=loaded)
         mock_strategy.set_treasury_rates = Mock()
         mock_strategy.indicators = []
         mock_strategy.options_handler = None

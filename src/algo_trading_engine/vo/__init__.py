@@ -19,6 +19,8 @@ from algo_trading_engine.vo.position import (
     DebitSpreadPosition,
     LongCallPosition,
     LongPutPosition,
+    LongStockPosition,
+    OptionPosition,
     Position,
     ShortCallPosition,
     ShortPutPosition,
@@ -46,12 +48,14 @@ from algo_trading_engine.vo.value_objects import (
 
 __all__ = [
     "Position",
+    "OptionPosition",
     "SpreadPosition",
     "CreditSpreadPosition",
     "DebitSpreadPosition",
     "LongCallPosition",
     "ShortCallPosition",
     "LongPutPosition",
+    "LongStockPosition",
     "ShortPutPosition",
     "create_position",
     "Option",

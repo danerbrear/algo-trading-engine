@@ -53,7 +53,11 @@ class BacktestEngine(TradingEngine):
     ):
         if strategy.universe is None and strategy.dynamic_universe is None:
             raise ValueError("Strategy has no universe")
-        super().__init__(strategy, strategy.clock_universe(), config=config, bar_interval=bar_interval)
+        clock_universe = strategy.universe if strategy.universe is not None else strategy.dynamic_universe
+        if clock_universe is None:
+            raise ValueError("Strategy has no universe")
+        super().__init__(strategy, clock_universe, config=config, bar_interval=bar_interval)
+
         self._capital = initial_capital
         self.initial_capital = initial_capital  # Store initial capital for reporting
         # Naive US/Eastern, like the bar index they are compared against.
@@ -236,7 +240,9 @@ class BacktestEngine(TradingEngine):
 
         # Bars in [start_date, end_date] via label slice on the frame — Index[datetime:]
         # hits DatetimeArray slicing and raises on current pandas.
-        clock = self.strategy.clock_universe()
+        clock = self.strategy.universe if self.strategy.universe is not None else self.strategy.dynamic_universe
+        if clock is None:
+            raise ValueError("Strategy has no universe")
         if self.bar_interval is None:
             raise ValueError("bar_interval is required to run a backtest")
         date_range = clock.clock(self.start_date, self.end_date, self.bar_interval)
@@ -428,7 +434,10 @@ class BacktestEngine(TradingEngine):
         log_and_echo(f"   Benchmark return dollars: ${benchmark_return:+.2f}")
         if self.bar_interval is None:
             raise ValueError("bar_interval is required to run a backtest")
-        trading_days = len(self.strategy.clock_universe().clock(self.start_date, self.end_date, self.bar_interval))
+        clock = self.strategy.universe if self.strategy.universe is not None else self.strategy.dynamic_universe
+        if clock is None:
+            raise ValueError("Strategy has no universe")
+        trading_days = len(clock.clock(self.start_date, self.end_date, self.bar_interval))
         log_and_echo(f"   Trading Days: {trading_days}")
         log_and_echo(f"   Total positions: {self.total_positions}")
         log_and_echo(f"   Final capital: ${self.capital:.2f}")
@@ -477,11 +486,13 @@ class BacktestEngine(TradingEngine):
         on capital provided to the backtest.
         """
 
-        # Volume validation - check all options in the spread
-        if self.volume_config.enable_volume_validation and position.legs:
-            for option in position.legs:
-                if not self._validate_option_volume(option):
-                    get_logger().warning(f"Volume validation failed: {option.symbol} has insufficient volume")
+        # Volume validation - check stored quote volumes on the position
+        stored_volumes = position.stored_volumes()
+        if self.volume_config.enable_volume_validation and stored_volumes:
+            for volume in stored_volumes:
+                self.volume_stats = self.volume_stats.increment_options_checked()
+                if volume is None or volume < self.volume_config.min_volume:
+                    get_logger().warning(f"Volume validation failed: {position.symbol} has insufficient volume")
                     self.volume_stats = self.volume_stats.increment_rejected_positions()
                     return  # Reject the position
 
@@ -516,7 +527,7 @@ class BacktestEngine(TradingEngine):
         position: Position,
         exit_price: float,
         underlying_price: Optional[float] = None,
-        current_volumes: Optional[Sequence[int | None]] = None,
+        current_volumes: Optional[Sequence[Optional[int]]] = None,
     ):
         """
         Remove a position from the positions list with enhanced current date volume validation.
@@ -529,27 +540,26 @@ class BacktestEngine(TradingEngine):
             current_volumes: List of current volume data for each option in position.legs
         """
         # Enhanced volume validation - check all options in the spread with current date data
-        if self.volume_config.enable_volume_validation and position.legs and current_volumes:
+        if self.volume_config.enable_volume_validation and current_volumes:
             volume_validation_failed = False
-            failed_options = []
 
-            # Increment options checked counter for each option in the spread
-            for option in position.legs:
+            for _volume in current_volumes:
                 self.volume_stats = self.volume_stats.increment_options_checked()
 
-            for option, current_volume in zip(position.legs, current_volumes):
-                if current_volume is None or current_volume < self.volume_config.min_volume:
-                    volume_validation_failed = True
-                    failed_options.append(option.symbol)
+            if any(
+                current_volume is None or current_volume < self.volume_config.min_volume
+                for current_volume in current_volumes
+            ):
+                volume_validation_failed = True
 
             if volume_validation_failed:
                 get_logger().warning(
-                    f"Volume validation failed for position closure: {', '.join(failed_options)} have insufficient volume"
+                    f"Volume validation failed for position closure: {position.symbol} has insufficient volume"
                 )
                 self.volume_stats = self.volume_stats.increment_rejected_closures()
 
                 # Skip closing the position for this date due to insufficient volume unless expired
-                if position.get_days_to_expiration(date) > 0:
+                if not position.is_expired(date):
                     get_logger().warning(f"Skipping position closure for {date.date()} due to insufficient volume")
                     return  # Skip closure and keep position open
 
@@ -557,16 +567,18 @@ class BacktestEngine(TradingEngine):
             raise ValueError(f"Could not find position to close within open positions. {position}")
 
         # Calculate the return for this position due to assignment
-        if position.get_days_to_expiration(date) < 1:
+        if position.is_expired(date):
             if underlying_price is None:
                 raise ValueError(f"Underlying price not provided for position {position}")
-
-            position_return = position.get_return_dollars_from_assignment(underlying_price)
             get_logger().info(f"   Position closed by assignment: {position}")
-        else:
-            if exit_price is None:  # Allows for exit price to be 0 - possible if ATM and OTM market price are equal
-                raise ValueError("Exit price not provided for the unexpired position")
-            position_return = position.get_return_dollars(exit_price)
+        elif exit_price is None:  # Allows for exit price to be 0 - possible if ATM and OTM market price are equal
+            raise ValueError("Exit price not provided for the unexpired position")
+
+        position_return = position.realized_return_dollars(
+            exit_price if exit_price is not None else 0.0,
+            date,
+            underlying_price=underlying_price,
+        )
 
         # Apply realized P&L (polymorphic via Position subclass return methods above).
         self.capital += position_return
@@ -642,19 +654,6 @@ class BacktestEngine(TradingEngine):
         sharpe_ratio = (mean_return / std_return) * np.sqrt(252)
 
         return sharpe_ratio
-
-    def _validate_option_volume(self, option) -> bool:
-        """
-        Validate if an option has sufficient volume for trading.
-
-        Note: Data fetching is handled by the Strategy class. This method
-        only validates the volume data that is already present in the option.
-        """
-        self.volume_stats = self.volume_stats.increment_options_checked()
-
-        if option.volume is None:
-            return False
-        return option.volume >= self.volume_config.min_volume
 
     def _print_position_statistics(self):
         """Print comprehensive position performance statistics"""

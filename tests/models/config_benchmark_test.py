@@ -83,7 +83,6 @@ def _mock_strategy_with_universe(symbol: str = "SPY", periods: int = 5) -> Mock:
     mock_strategy = Mock()
     mock_strategy.universe = loaded
     mock_strategy.dynamic_universe = None
-    mock_strategy.clock_universe = Mock(return_value=loaded)
     mock_strategy.set_treasury_rates = Mock()
     mock_strategy.indicators = []
     mock_strategy.get_warm_up_period_timedelta = Mock(return_value=timedelta(0))
@@ -210,7 +209,6 @@ class TestBacktestEngineBenchmarkRun:
         trading_data = _make_price_data("2024-01-01", 5, base_price=200.0)
         mock_strategy.universe = universe_from_frame("SPY", trading_data)
         mock_strategy.dynamic_universe = None
-        mock_strategy.clock_universe = Mock(return_value=mock_strategy.universe)
         benchmark_data = _make_price_data("2024-01-01", 5, base_price=400.0)
         engine = BacktestEngine(
             strategy=mock_strategy,
@@ -237,7 +235,6 @@ class TestBacktestEngineBenchmarkRun:
         trading_data = _make_price_data("2024-01-01", 5, base_price=200.0)
         universe = universe_from_frame("SPY", trading_data)
         mock_strategy.universe = universe
-        mock_strategy.clock_universe = Mock(return_value=universe)
         engine = BacktestEngine(
             strategy=mock_strategy,
             initial_capital=100000,
