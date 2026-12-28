@@ -28,7 +28,7 @@ class CreditSpreadStrategy(Strategy):
     """
 
     holding_period = 25
-    universe_set: UniverseSet = ["SPY"]
+    universe_set: Optional[UniverseSet] = ["SPY"]
 
     def __init__(
         self,
@@ -71,9 +71,6 @@ class CreditSpreadStrategy(Strategy):
         We should not open a position if we already have one.
         """
         super().on_new_date(date, positions, add_position, remove_position)
-
-        if self.universe is None:
-            return
 
         has_error = False
         for symbol in self.universe.symbols:
@@ -132,14 +129,14 @@ class CreditSpreadStrategy(Strategy):
             # strategy_int == 0 or invalid values return None (no position to open)
             return None
 
-    def get_current_volumes_for_position(self, position: Position, date: datetime | None) -> list[int | None]:
+    def get_current_volumes_for_position(self, position: Position, date: Optional[datetime]) -> list[Optional[int]]:
         """
         Return the volume already stored on each leg.
 
         ``Strategy._update_positions`` refreshes those volumes for ``date`` before close checks.
         """
         _ = date
-        return [option.volume for option in position.legs]
+        return position.stored_volumes()
 
     def _open_predicted_position(self, date: datetime, add_position: Callable[["Position"], None], symbol: str) -> bool:
         """Open the predicted credit spread. Returns True when opening fails."""
@@ -209,7 +206,7 @@ class CreditSpreadStrategy(Strategy):
     ) -> bool:
         """Close the position when a rule is met. Returns True when closing raises."""
         try:
-            if position.get_days_to_expiration(date) < 1:
+            if position.is_expired(date):
                 print(f"Position {position.__str__()} expired or near expiration")
                 underlying_price = self.get_current_underlying_price(date, symbol)
                 if underlying_price is not None:

@@ -1,5 +1,6 @@
 from datetime import datetime
 from decimal import Decimal
+from typing import Optional
 
 from algo_trading_engine import OptionsRetrieverHelper, Strategy
 from algo_trading_engine.logging import get_logger
@@ -19,14 +20,14 @@ class MyCustomStrategy(Strategy):
     The Strategy base class provides the interface that BacktestEngine expects.
     """
 
-    universe_set: UniverseSet = ["SPY"]
+    universe_set: Optional[UniverseSet] = ["SPY"]
 
     def __init__(self, profit_target=0.5, stop_loss=0.6):
         """Initialize the custom strategy."""
         super().__init__(profit_target, stop_loss)
 
         # Example indicator
-        atr_indicator = ATRIndicator(period=20, period_unit=BarTimeInterval.DAY)
+        atr_indicator = ATRIndicator(period=20, symbols=["SPY"], period_unit=BarTimeInterval.DAY)
         self.add_indicator(atr_indicator)
 
         # Add any custom initialization here

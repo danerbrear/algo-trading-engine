@@ -1,4 +1,5 @@
 from abc import ABC, abstractmethod
+from collections.abc import Sequence
 from datetime import datetime
 from typing import Optional
 import pandas as pd
@@ -7,8 +8,11 @@ import pandas as pd
 class Indicator(ABC):
     """Base class for indicator implementations"""
 
-    def __init__(self, name: str):
+    def __init__(self, name: str, symbols: Sequence[str]):
+        if not symbols:
+            raise ValueError("Indicator requires at least one symbol")
         self.name = name
+        self.symbols = tuple(s.upper() for s in symbols)
         self._values = pd.Series(dtype=float)  # Series indexed by datetime to store historical values
 
     @property

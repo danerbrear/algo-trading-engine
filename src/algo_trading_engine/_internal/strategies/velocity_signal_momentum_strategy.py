@@ -12,7 +12,7 @@ from algo_trading_engine._internal.util.date_formats import DateFormats
 from algo_trading_engine.strategy import Strategy
 from algo_trading_engine.vo.universe import PostLoadCallback, UniverseSet, default_ohlcv_schema
 from algo_trading_engine.indicators.sma_indicator import SMAIndicator
-from algo_trading_engine.vo import Position, create_position
+from algo_trading_engine.vo import OptionPosition, Position, create_position
 from algo_trading_engine.enums import OptionType, StrategyType
 from algo_trading_engine.vo import Option
 from algo_trading_engine.dto import ExpirationRangeDTO, OptionContractDTO, OptionsChainDTO, StrikeRangeDTO
@@ -30,7 +30,7 @@ class VelocitySignalMomentumStrategy(Strategy):
 
     # Configurable holding period in trading days
     holding_period = 4
-    universe_set: UniverseSet = ["SPY"]
+    universe_set: Optional[UniverseSet] = ["SPY"]
 
     def __init__(
         self,
@@ -53,8 +53,11 @@ class VelocitySignalMomentumStrategy(Strategy):
         # Track position entries for plotting
         self._position_entries = []
 
-        self.add_indicator(SMAIndicator(period=15))
-        self.add_indicator(SMAIndicator(period=30))
+        universe_symbols = type(self).universe_set
+        if universe_symbols is None:
+            raise ValueError(f"{type(self).__name__} has no static universe")
+        self.add_indicator(SMAIndicator(period=15, symbols=universe_symbols))
+        self.add_indicator(SMAIndicator(period=30, symbols=universe_symbols))
 
     @staticmethod
     def universe_schema() -> DataFrameSchema:
@@ -86,8 +89,6 @@ class VelocitySignalMomentumStrategy(Strategy):
     ):
         super().on_new_date(date, positions, add_position, remove_position)
 
-        if self.universe is None:
-            return
         for symbol in self.universe.symbols:
             if not self.universe.has_bar(symbol, date):
                 continue
@@ -497,8 +498,8 @@ class VelocitySignalMomentumStrategy(Strategy):
         get_logger().info(f"🤖 Strategy evaluating {len(positions)} open position(s) for potential closure...")
 
         for position in positions:
-            days_held = position.get_days_held(date) if hasattr(position, "get_days_held") else 0
-            days_to_exp = position.get_days_to_expiration(date) if hasattr(position, "get_days_to_expiration") else 0
+            days_held = position.get_days_held(date)
+            days_to_exp = position.get_days_to_expiration(date) if isinstance(position, OptionPosition) else None
             get_logger().info(f"🔍 Position {str(position)} - Days held: {days_held}, Days to exp: {days_to_exp}")
 
             # Compute exit price for stop/holding decisions

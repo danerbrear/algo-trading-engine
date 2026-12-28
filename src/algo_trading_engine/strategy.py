@@ -24,8 +24,11 @@ from algo_trading_engine._internal.util.market_clock import market_index, market
 from algo_trading_engine.logging import get_logger
 from algo_trading_engine.vo import TreasuryRates, Universe
 from algo_trading_engine.vo.universe import (
+    DynamicUniverse,
     PostLoadCallback,
+    StaticUniverse,
     UniverseSet,
+    UniverseStore,
     default_ohlcv_schema,
     identity_post_load,
 )
@@ -96,7 +99,7 @@ class Strategy(ABC):
         ) -> None:
             """Close ``position`` at ``exit_price``."""
 
-    universe_set: UniverseSet
+    universe_set: Optional[UniverseSet] = None
 
     # Callables for options trading strategies. Default to a raising stub until injected.
     get_contract_list_for_date: Callable[..., Any] = _NotImplementedCallback()
@@ -114,6 +117,8 @@ class Strategy(ABC):
         stop_loss: float | None = None,
         universal_close_conditions: Optional[Iterable[UniversalCloseCondition]] = None,
         use_snapshot_for_current_bar: bool = False,
+        *,
+        universe_store: Optional[UniverseStore] = None,
     ):
         """
         Initialize the strategy.
@@ -126,6 +131,7 @@ class Strategy(ABC):
             use_snapshot_for_current_bar: When True, current option bars come from the
                 Polygon snapshot. BacktestConfig sets this False and PaperTradingConfig
                 sets this True when a strategy instance is supplied.
+            universe_store: When set, builds ``dynamic_universe`` for per-bar membership.
         """
         self.profit_target = profit_target
         self.stop_loss = stop_loss
@@ -139,14 +145,41 @@ class Strategy(ABC):
         self.indicators: List[Indicator] = []
         self.option_bar_timespan = BarTimeInterval.DAY
 
+        schema = type(self).universe_schema()
+        post_load = self._validated_universe_post_load()
         universe_set = getattr(type(self), "universe_set", None)
-        if not universe_set:
-            raise TypeError(f"{type(self).__name__} must define a non-empty class attribute universe_set")
-        self.universe = Universe(
-            universe_set,
-            schema=type(self).universe_schema(),
-            post_load=self._validated_universe_post_load(),
-        )
+        if universe_set:
+            self._universe: Optional[Universe] = StaticUniverse(
+                universe_set,
+                schema=schema,
+                post_load=post_load,
+            )
+        else:
+            self._universe = None
+        if universe_store is not None:
+            self._dynamic_universe: Optional[Universe] = DynamicUniverse(
+                universe_store,
+                schema=schema,
+                post_load=post_load,
+            )
+        else:
+            self._dynamic_universe = None
+        if self._universe is None and self._dynamic_universe is None:
+            raise TypeError(f"{type(self).__name__} must define universe_set and/or pass universe_store")
+
+    @property
+    def universe(self) -> Universe:
+        """Static universe, raising when this strategy has none."""
+        if self._universe is None:
+            raise ValueError(f"{type(self).__name__} has no static universe")
+        return self._universe
+
+    @property
+    def dynamic_universe(self) -> Universe:
+        """Dynamic universe, raising when this strategy has none."""
+        if self._dynamic_universe is None:
+            raise ValueError(f"{type(self).__name__} has no dynamic universe")
+        return self._dynamic_universe
 
     @property
     def warm_up_period(self) -> int:
@@ -179,7 +212,9 @@ class Strategy(ABC):
                 Signature: (date, position, exit_price, underlying_price=None, current_volumes=None)
         """
         if not self._update_positions(date, positions):
-            get_logger().warning("Error updating positions.")
+            get_logger().warning(
+                "Could not update each open position's quote and timestamp with the current option bar."
+            )
 
     @abstractmethod
     def on_end(
@@ -255,7 +290,7 @@ class Strategy(ABC):
 
         Example:
             strategy = MyStrategy()
-            atr = ATRIndicator(period=14)
+            atr = ATRIndicator(period=14, symbols=["SPY"])
             strategy.add_indicator(atr)
         """
         if not isinstance(indicator, Indicator):
@@ -333,10 +368,10 @@ class Strategy(ABC):
     def get_current_bar_timestamp(self, date: datetime, symbol: str) -> Optional[datetime]:
         """Most recent bar for ``symbol`` at or before ``date``."""
         try:
-            frame = self.universe.frame(symbol)
-        except KeyError:
+            frame = self._frame_for_symbol(symbol)
+        except ValueError:
             return None
-        if frame.empty:
+        if frame is None or frame.empty:
             return None
 
         index = market_index(frame)
@@ -345,10 +380,18 @@ class Strategy(ABC):
 
     def market_frame(self, symbol: str) -> pd.DataFrame:
         """Return the loaded frame for ``symbol``."""
-        try:
-            return self.universe.frame(symbol)
-        except KeyError as exc:
-            raise ValueError(f"No loaded frame for {symbol}") from exc
+        return self._frame_for_symbol(symbol)
+
+    def _frame_for_symbol(self, symbol: str) -> pd.DataFrame:
+        key = symbol.upper()
+        for universe in (self._universe, self._dynamic_universe):
+            if universe is None or key not in universe.symbols:
+                continue
+            try:
+                return universe.frame(key)
+            except KeyError:
+                continue
+        raise ValueError(f"No loaded frame for {symbol}")
 
     def set_plot_config(self, plot_config: Optional["PlotConfig"]) -> None:
         """Set plotting configuration for strategy-driven charts."""
@@ -372,7 +415,7 @@ class Strategy(ABC):
 
         Do not fetch market data here, and do not validate. The base class applies
         ``universe_schema()`` after this callback. ``self.treasury_rates`` is available
-        when engines call ``set_treasury_rates`` before ``universe.load``.
+        when engines call ``set_treasury_rates`` before ``universe.prepare``.
         """
         return identity_post_load
 
@@ -424,25 +467,10 @@ class Strategy(ABC):
         """
         updated = True
         for position in positions:
-            refreshed_legs: list = []
-            for option in position.legs:
-                try:
-                    bar = self.get_current_option_bar(
-                        position.symbol,
-                        option.ticker,
-                        date,
-                        timespan=self.option_bar_timespan,
-                    )
-                except Exception as exc:
-                    get_logger().warning(f"Error refreshing {getattr(option, 'ticker', option)} on {date}: {exc}")
-                    refreshed_legs.append(option)
-                    updated = False
-                    continue
-                if bar is None:
-                    get_logger().warning(f"No option bar for {getattr(option, 'ticker', option)} on {date.date()}")
-                    refreshed_legs.append(option)
-                    updated = False
-                    continue
-                refreshed_legs.append(option.set_bar_data(bar))
-            position.legs = refreshed_legs
+            if not position.refresh_quotes(
+                date,
+                self.get_current_option_bar,
+                timespan=self.option_bar_timespan,
+            ):
+                updated = False
         return updated

@@ -1,14 +1,14 @@
 """
 Position domain models for the algo trading engine.
 
-This module contains the Position abstract base class and all concrete
-position type implementations for different trading strategies.
+This module contains the Position abstract base class, the OptionPosition
+base for option holdings, and concrete position type implementations.
 """
 
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Optional, TYPE_CHECKING
+from typing import Callable, Optional, TYPE_CHECKING, cast
 from abc import ABC, abstractmethod
 
 from algo_trading_engine._internal.util.date_formats import DateFormats
@@ -20,7 +20,7 @@ if TYPE_CHECKING:
 # Import from common models
 from algo_trading_engine.logging import get_logger
 from algo_trading_engine.vo import Option, OptionChain
-from algo_trading_engine.enums import OptionType, StrategyType
+from algo_trading_engine.enums import BarTimeInterval, OptionType, StrategyType
 
 _SPREAD_VALUE_TOLERANCE = 0.01
 # Far ITM/OTM substitution caps at 90% of width; 100% is reserved for expiration.
@@ -31,86 +31,50 @@ class Position(ABC):
     """
     Abstract base class for all position types.
 
-    Common attributes and non-strategy-specific methods are defined here.
-    Strategy-specific P&L and pricing logic is delegated to subclasses.
-
-    Args:
-        legs (list[Option]): List of Option objects that make up the spread (e.g., [atm_option, otm_option])
+    Shared holding attributes and mark-to-market behavior live here.
+    Option-only fields and pricing belong on ``OptionPosition``.
     """
 
     def __init__(
         self,
         symbol: str,
-        expiration_date: datetime,
         strategy_type: "StrategyType",
-        strike_price: float,
         entry_date: datetime,
         entry_price: float,
-        legs: Optional[list[Option]] = None,
     ):
         self.symbol = symbol
-        self.expiration_date = expiration_date
         self.quantity = None
         self.strategy_type = strategy_type
-        self.strike_price = strike_price
         self.entry_date = entry_date
         self.entry_price = entry_price
-        self.legs: list[Option] = legs if legs is not None else []
 
     def __eq__(self, other) -> bool:
         """
-        Check if two positions are equal based on key attributes.
+        Check if two positions are equal based on shared holding attributes.
 
-        Two positions are equal when symbol, strategy type, strike, expiration,
-        entry date, exit date, and legs all match.
+        Two positions are equal when type, symbol, strategy type, entry date,
+        and exit date all match.
         """
-        if not isinstance(other, Position):
+        if not isinstance(other, Position) or type(other) is not type(self):
             return False
 
-        same_identity = (
+        return (
             self.symbol == other.symbol
             and self.strategy_type == other.strategy_type
-            and self.strike_price == other.strike_price
-            and self.expiration_date == other.expiration_date
             and self.entry_date == other.entry_date
             and getattr(self, "exit_date", None) == getattr(other, "exit_date", None)
         )
-        if not same_identity or len(self.legs) != len(other.legs):
-            return False
-
-        return all(self_opt == other_opt for self_opt, other_opt in zip(self.legs, other.legs))
 
     def __str__(self) -> str:
-        return (
-            f"{self.strategy_type.value} {self.symbol} {self.strike_price} @ {self.entry_price:.2f} "
-            f"x{self.quantity} (Open, expires {self.expiration_date.strftime(DateFormats.EXPIRATION)})"
-        )
+        return f"{self.strategy_type.value} {self.symbol} @ {self.entry_price:.2f} x{self.quantity} (Open)"
 
-    # Strategy-specific methods become abstract
     @abstractmethod
     def get_return_dollars(self, exit_price: float) -> float:
         """Calculate dollar return for this position."""
 
     @abstractmethod
     def exit_price_from_leg_quotes(self, underlying_price: Optional[float]) -> Optional[float]:
-        """Mark the position from the quotes already stored on its legs."""
-
-    @abstractmethod
-    def exit_price_from_chain(
-        self,
-        current_option_chain: OptionChain,
-        underlying_price: Optional[float],
-    ) -> Optional[float]:
-        """Calculate current exit price from option chain."""
-
-    @abstractmethod
-    def calculate_exit_price_from_bars(
-        self,
-        atm_bar: Optional["OptionBarDTO"],
-        otm_bar: Optional["OptionBarDTO"],
-        underlying_price: Optional[float],
-    ) -> Optional[float]:
-        """Calculate current exit price from option bars."""
+        """Mark the position from quotes already stored on it."""
 
     @abstractmethod
     def max_profit(self) -> Optional[float]:
@@ -124,10 +88,6 @@ class Position(ABC):
     def max_loss_per_share(self) -> Optional[float]:
         """Theoretical maximum loss per share (option price units) for risk/reward analysis."""
 
-    @abstractmethod
-    def get_return_dollars_from_assignment(self, underlying_price: float) -> float:
-        """Get the return from assignment for a position at expiration."""
-
     def set_quantity(self, quantity: int):
         """Set the quantity for a position."""
         self.quantity = quantity
@@ -140,11 +100,36 @@ class Position(ABC):
         """Check if the stop loss has been hit for a position."""
         return self._get_return(exit_price) <= -stop_loss if exit_price is not None else False
 
-    def get_days_to_expiration(self, current_date: datetime) -> int:
-        """Days from ``current_date`` to expiration; both are naive US/Eastern."""
-        if self.expiration_date is None:
-            raise ValueError("Expiration date is not set")
-        return (market_time(self.expiration_date) - market_time(current_date)).days
+    def is_expired(self, current_date: datetime) -> bool:
+        """Whether this position expires on ``current_date``. Stock holdings do not expire."""
+        del current_date
+        return False
+
+    def refresh_quotes(
+        self,
+        date: datetime,
+        fetch_bar: Callable[..., object],
+        *,
+        timespan: BarTimeInterval = BarTimeInterval.DAY,
+    ) -> bool:
+        """Refresh stored quotes for this holding. Stock marks from the underlying."""
+        del date, fetch_bar, timespan
+        return True
+
+    def stored_volumes(self) -> list[Optional[int]]:
+        """Volumes stored on the quotes used to mark this position."""
+        return []
+
+    def realized_return_dollars(
+        self,
+        exit_price: float,
+        date: datetime,
+        *,
+        underlying_price: Optional[float] = None,
+    ) -> float:
+        """Dollar P&L when closing on ``date``."""
+        del date, underlying_price
+        return self.get_return_dollars(exit_price)
 
     def get_days_held(self, current_date: datetime) -> int:
         """
@@ -214,7 +199,131 @@ class Position(ABC):
         """Calculate percentage return for this position."""
 
 
-class SpreadPosition(Position, ABC):
+class OptionPosition(Position, ABC):
+    """
+    Abstract base for option holdings.
+
+    Owns legs, expiration, strike, chain and bar exit pricing, and assignment.
+    """
+
+    def __init__(
+        self,
+        symbol: str,
+        expiration_date: datetime,
+        strategy_type: "StrategyType",
+        strike_price: float,
+        entry_date: datetime,
+        entry_price: float,
+        *,
+        legs: Optional[list[Option]] = None,
+    ):
+        super().__init__(symbol, strategy_type, entry_date, entry_price)
+        self.expiration_date = expiration_date
+        self.strike_price = strike_price
+        self.legs: list[Option] = legs if legs is not None else []
+
+    def __eq__(self, other) -> bool:
+        """
+        Check if two option positions are equal.
+
+        Two option positions are equal when shared holding attributes, strike,
+        expiration, and legs all match.
+        """
+        if not super().__eq__(other) or not isinstance(other, OptionPosition):
+            return False
+        if self.strike_price != other.strike_price or self.expiration_date != other.expiration_date:
+            return False
+        if len(self.legs) != len(other.legs):
+            return False
+        return all(self_opt == other_opt for self_opt, other_opt in zip(self.legs, other.legs))
+
+    def __str__(self) -> str:
+        return (
+            f"{self.strategy_type.value} {self.symbol} {self.strike_price} @ {self.entry_price:.2f} "
+            f"x{self.quantity} (Open, expires {self.expiration_date.strftime(DateFormats.EXPIRATION)})"
+        )
+
+    @abstractmethod
+    def exit_price_from_chain(
+        self,
+        current_option_chain: OptionChain,
+        underlying_price: Optional[float],
+    ) -> Optional[float]:
+        """Calculate current exit price from option chain."""
+
+    @abstractmethod
+    def calculate_exit_price_from_bars(
+        self,
+        atm_bar: Optional["OptionBarDTO"],
+        otm_bar: Optional["OptionBarDTO"],
+        underlying_price: Optional[float],
+    ) -> Optional[float]:
+        """Calculate current exit price from option bars."""
+
+    @abstractmethod
+    def get_return_dollars_from_assignment(self, underlying_price: float) -> float:
+        """Get the return from assignment for a position at expiration."""
+
+    def get_days_to_expiration(self, current_date: datetime) -> int:
+        """Days from ``current_date`` to expiration; both are naive US/Eastern."""
+        if self.expiration_date is None:
+            raise ValueError("Expiration date is not set")
+        return (market_time(self.expiration_date) - market_time(current_date)).days
+
+    def is_expired(self, current_date: datetime) -> bool:
+        """Whether this option position expires on ``current_date``."""
+        return self.get_days_to_expiration(current_date) < 1
+
+    def refresh_quotes(
+        self,
+        date: datetime,
+        fetch_bar: Callable[..., object],
+        *,
+        timespan: BarTimeInterval = BarTimeInterval.DAY,
+    ) -> bool:
+        """Replace each leg's quote and timestamp with the current option bar."""
+        if not self.legs:
+            return True
+
+        updated = True
+        refreshed_legs: list[Option] = []
+        for option in self.legs:
+            try:
+                bar = fetch_bar(self.symbol, option.ticker, date, timespan=timespan)
+            except Exception as exc:
+                get_logger().warning(f"Error refreshing {getattr(option, 'ticker', option)} on {date}: {exc}")
+                refreshed_legs.append(option)
+                updated = False
+                continue
+            if bar is None:
+                get_logger().warning(f"No option bar for {getattr(option, 'ticker', option)} on {date.date()}")
+                refreshed_legs.append(option)
+                updated = False
+                continue
+            refreshed_legs.append(option.set_bar_data(cast("OptionBarDTO", bar)))
+        self.legs = refreshed_legs
+        return updated
+
+    def stored_volumes(self) -> list[Optional[int]]:
+        """Volumes stored on each option leg."""
+        return [option.volume for option in self.legs]
+
+    def realized_return_dollars(
+        self,
+        exit_price: float,
+        date: datetime,
+        *,
+        underlying_price: Optional[float] = None,
+    ) -> float:
+        """Dollar P&L when closing on ``date``, using assignment when expired."""
+        if self.is_expired(date):
+            if underlying_price is None:
+                raise ValueError(f"Underlying price not provided for position {self}")
+            return self.get_return_dollars_from_assignment(underlying_price)
+        return self.get_return_dollars(exit_price)
+
+
+class SpreadPosition(OptionPosition, ABC):
     """
     Abstract base for two-leg option spread positions.
 
@@ -608,7 +717,7 @@ class DebitSpreadPosition(SpreadPosition):
         )
 
 
-class LongCallPosition(Position):
+class LongCallPosition(OptionPosition):
     """Position for long call options."""
 
     def get_return_dollars(self, exit_price: float) -> float:
@@ -683,7 +792,7 @@ class LongCallPosition(Position):
         )
 
 
-class ShortCallPosition(Position):
+class ShortCallPosition(OptionPosition):
     """Position for short call options."""
 
     def get_return_dollars(self, exit_price: float) -> float:
@@ -760,7 +869,7 @@ class ShortCallPosition(Position):
         )
 
 
-class LongPutPosition(Position):
+class LongPutPosition(OptionPosition):
     """Position for long put options."""
 
     def get_return_dollars(self, exit_price: float) -> float:
@@ -838,7 +947,7 @@ class LongPutPosition(Position):
         )
 
 
-class ShortPutPosition(Position):
+class ShortPutPosition(OptionPosition):
     """Position for short put options."""
 
     def get_return_dollars(self, exit_price: float) -> float:
@@ -918,6 +1027,35 @@ class ShortPutPosition(Position):
         )
 
 
+class LongStockPosition(Position):
+    """Long shares of the underlying. Quantity is share count, not contracts."""
+
+    def get_return_dollars(self, exit_price: float) -> float:
+        if self.quantity is None:
+            raise ValueError("Quantity is not set")
+        return (exit_price - self.entry_price) * self.quantity
+
+    def exit_price_from_leg_quotes(self, underlying_price: Optional[float]) -> Optional[float]:
+        return underlying_price
+
+    def max_profit(self) -> Optional[float]:
+        return None
+
+    def max_loss_per_share(self) -> Optional[float]:
+        return self.entry_price
+
+    def max_risk_dollars_per_contract(self) -> float:
+        """Dollar risk for one share."""
+        return self.entry_price
+
+    def _get_return(self, exit_price: float) -> float:
+        if self.quantity is None or exit_price is None:
+            raise ValueError("Quantity is not set")
+        if self.entry_price == 0:
+            raise ValueError("Entry price is not set")
+        return (exit_price - self.entry_price) / self.entry_price
+
+
 _POSITION_CLASSES: dict[StrategyType, type[Position]] = {
     StrategyType.CALL_CREDIT_SPREAD: CreditSpreadPosition,
     StrategyType.PUT_CREDIT_SPREAD: CreditSpreadPosition,
@@ -927,16 +1065,18 @@ _POSITION_CLASSES: dict[StrategyType, type[Position]] = {
     StrategyType.SHORT_CALL: ShortCallPosition,
     StrategyType.LONG_PUT: LongPutPosition,
     StrategyType.SHORT_PUT: ShortPutPosition,
+    StrategyType.LONG_STOCK: LongStockPosition,
 }
 
 
 def create_position(
     symbol: str,
-    expiration_date: datetime,
     strategy_type: "StrategyType",
-    strike_price: float,
     entry_date: datetime,
     entry_price: float,
+    *,
+    expiration_date: Optional[datetime] = None,
+    strike_price: Optional[float] = None,
     legs: Optional[list[Option]] = None,
 ) -> Position:
     """
@@ -944,28 +1084,32 @@ def create_position(
 
     Args:
         symbol: Stock symbol
-        expiration_date: Option expiration date
         strategy_type: Type of strategy (from StrategyType enum)
-        strike_price: Strike price
         entry_date: Date position was entered
         entry_price: Price at entry
+        expiration_date: Option expiration date; required for option strategies
+        strike_price: Strike price; required for option strategies
         legs: List of Option objects for the position
 
     Returns:
         Position: Appropriate Position subclass instance
 
     Raises:
-        ValueError: If strategy type is unknown
+        ValueError: If strategy type is unknown, or an option strategy is missing expiration or strike
     """
     position_class = _POSITION_CLASSES.get(strategy_type)
     if position_class is None:
         raise ValueError(f"Unknown strategy type: {strategy_type}")
-    return position_class(
-        symbol,
-        expiration_date,
-        strategy_type,
-        strike_price,
-        entry_date,
-        entry_price=entry_price,
-        legs=legs,
-    )
+    if issubclass(position_class, OptionPosition):
+        if expiration_date is None or strike_price is None:
+            raise ValueError("Option positions require expiration_date and strike_price")
+        return position_class(
+            symbol,
+            expiration_date,
+            strategy_type,
+            strike_price,
+            entry_date,
+            entry_price=entry_price,
+            legs=legs,
+        )
+    return position_class(symbol, strategy_type, entry_date, entry_price)

@@ -1,6 +1,7 @@
 from algo_trading_engine._internal.util.market_clock import bars_through, market_index, market_time
 from algo_trading_engine.logging import get_logger
 from algo_trading_engine.indicators.indicator import Indicator
+from collections.abc import Sequence
 from datetime import datetime
 import pandas as pd
 
@@ -18,6 +19,8 @@ class SMAIndicator(Indicator):
     def __init__(
         self,
         period: int,
+        symbols: Sequence[str],
+        *,
         period_unit: BarTimeInterval = BarTimeInterval.DAY,
         column: str = "Close",
     ):
@@ -27,7 +30,7 @@ class SMAIndicator(Indicator):
             period_unit: Time interval for bars (DAY, HOUR, MINUTE)
             column: DataFrame column to average (default "Close")
         """
-        super().__init__(name=f"SMA_{period}")
+        super().__init__(name=f"SMA_{period}", symbols=symbols)
 
         if period is None or period <= 0:
             raise ValueError("Period must be a positive integer")

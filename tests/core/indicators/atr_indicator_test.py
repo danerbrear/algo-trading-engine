@@ -21,7 +21,7 @@ class TestATRIndicatorInitialization:
 
     def test_valid_creation_with_defaults(self):
         """Test valid ATRIndicator creation with default parameters"""
-        indicator = ATRIndicator(period=14)
+        indicator = ATRIndicator(period=14, symbols=["SPY"])
         assert indicator.period == 14
         assert indicator.period_unit == BarTimeInterval.DAY
         assert indicator.reset_daily is False
@@ -30,31 +30,31 @@ class TestATRIndicatorInitialization:
 
     def test_valid_creation_with_hourly_period(self):
         """Test valid ATRIndicator creation with hourly period"""
-        indicator = ATRIndicator(period=14, period_unit=BarTimeInterval.HOUR)
+        indicator = ATRIndicator(period=14, symbols=["SPY"], period_unit=BarTimeInterval.HOUR)
         assert indicator.period == 14
         assert indicator.period_unit == BarTimeInterval.HOUR
         assert indicator.reset_daily is False
 
     def test_valid_creation_with_reset_daily(self):
         """Test valid ATRIndicator creation with reset_daily enabled"""
-        indicator = ATRIndicator(period=14, period_unit=BarTimeInterval.HOUR, reset_daily=True)
+        indicator = ATRIndicator(period=14, symbols=["SPY"], period_unit=BarTimeInterval.HOUR, reset_daily=True)
         assert indicator.period == 14
         assert indicator.reset_daily is True
 
     def test_invalid_period_zero_raises_error(self):
         """Test that period=0 raises ValueError"""
         with pytest.raises(ValueError, match="Period must be a positive integer"):
-            ATRIndicator(period=0)
+            ATRIndicator(period=0, symbols=["SPY"])
 
     def test_invalid_period_negative_raises_error(self):
         """Test that negative period raises ValueError"""
         with pytest.raises(ValueError, match="Period must be a positive integer"):
-            ATRIndicator(period=-5)
+            ATRIndicator(period=-5, symbols=["SPY"])
 
     def test_invalid_period_none_raises_error(self):
         """Test that period=None raises ValueError"""
         with pytest.raises(ValueError, match="Period must be a positive integer"):
-            ATRIndicator(period=cast(int, None))
+            ATRIndicator(period=cast(int, None), symbols=["SPY"])
 
 
 class TestATRIndicatorTrueRangeCalculation:
@@ -62,7 +62,7 @@ class TestATRIndicatorTrueRangeCalculation:
 
     def test_true_range_high_low_is_greatest(self):
         """Test TR when High-Low is the greatest value"""
-        indicator = ATRIndicator(period=14)
+        indicator = ATRIndicator(period=14, symbols=["SPY"])
         # High-Low = 105-95 = 10 (greatest)
         # |High-PrevClose| = |105-100| = 5
         # |Low-PrevClose| = |95-100| = 5
@@ -71,7 +71,7 @@ class TestATRIndicatorTrueRangeCalculation:
 
     def test_true_range_high_prev_close_is_greatest(self):
         """Test TR when |High-PrevClose| is the greatest value"""
-        indicator = ATRIndicator(period=14)
+        indicator = ATRIndicator(period=14, symbols=["SPY"])
         # High-Low = 102-100 = 2
         # |High-PrevClose| = |102-90| = 12 (greatest)
         # |Low-PrevClose| = |100-90| = 10
@@ -80,7 +80,7 @@ class TestATRIndicatorTrueRangeCalculation:
 
     def test_true_range_low_prev_close_is_greatest(self):
         """Test TR when |Low-PrevClose| is the greatest value"""
-        indicator = ATRIndicator(period=14)
+        indicator = ATRIndicator(period=14, symbols=["SPY"])
         # High-Low = 102-100 = 2
         # |High-PrevClose| = |102-110| = 8
         # |Low-PrevClose| = |100-110| = 10 (greatest)
@@ -89,7 +89,7 @@ class TestATRIndicatorTrueRangeCalculation:
 
     def test_true_range_with_gap_up(self):
         """Test TR with a gap up scenario"""
-        indicator = ATRIndicator(period=14)
+        indicator = ATRIndicator(period=14, symbols=["SPY"])
         # Gap up: Previous close at 100, current opens higher
         # High-Low = 120-115 = 5
         # |High-PrevClose| = |120-100| = 20 (greatest)
@@ -99,7 +99,7 @@ class TestATRIndicatorTrueRangeCalculation:
 
     def test_true_range_with_gap_down(self):
         """Test TR with a gap down scenario"""
-        indicator = ATRIndicator(period=14)
+        indicator = ATRIndicator(period=14, symbols=["SPY"])
         # Gap down: Previous close at 100, current opens lower
         # High-Low = 85-80 = 5
         # |High-PrevClose| = |85-100| = 15
@@ -128,7 +128,7 @@ class TestATRIndicatorDailyBars:
 
     def test_update_insufficient_data_single_bar(self):
         """With only 1 bar, update is a no-op until enough history exists."""
-        indicator = ATRIndicator(period=14)
+        indicator = ATRIndicator(period=14, symbols=["SPY"])
         data = self.create_daily_data("2024-01-01", 1)
 
         indicator.update(datetime(2024, 1, 1), data)
@@ -136,7 +136,7 @@ class TestATRIndicatorDailyBars:
 
     def test_update_insufficient_data_for_initialization(self):
         """Before period+1 bars exist, update does not initialize ATR."""
-        indicator = ATRIndicator(period=14)
+        indicator = ATRIndicator(period=14, symbols=["SPY"])
         data = self.create_daily_data("2024-01-01", 10)  # Need 15 bars (14 + 1)
 
         indicator.update(datetime(2024, 1, 10), data)
@@ -144,7 +144,7 @@ class TestATRIndicatorDailyBars:
 
     def test_update_initialization_with_exact_period(self):
         """Test ATR initialization with exactly period+1 bars"""
-        indicator = ATRIndicator(period=5)
+        indicator = ATRIndicator(period=5, symbols=["SPY"])
         data = self.create_daily_data("2024-01-01", 6)  # 5 + 1
 
         indicator.update(datetime(2024, 1, 6), data)
@@ -155,7 +155,7 @@ class TestATRIndicatorDailyBars:
 
     def test_update_calculates_initial_atr_correctly(self):
         """Test initial ATR calculation is simple average of TRs"""
-        indicator = ATRIndicator(period=3)
+        indicator = ATRIndicator(period=3, symbols=["SPY"])
 
         # Create data with known values for easy TR calculation
         dates = pd.date_range(start="2024-01-01", periods=4, freq="D")
@@ -181,7 +181,7 @@ class TestATRIndicatorDailyBars:
 
     def test_update_uses_wilders_smoothing_after_initialization(self):
         """Test that ATR uses Wilder's smoothing after initialization"""
-        indicator = ATRIndicator(period=3)
+        indicator = ATRIndicator(period=3, symbols=["SPY"])
 
         dates = pd.date_range(start="2024-01-01", periods=5, freq="D")
         data = pd.DataFrame(
@@ -210,7 +210,7 @@ class TestATRIndicatorDailyBars:
 
     def test_update_with_volatile_market(self):
         """Test ATR increases with volatility"""
-        indicator = ATRIndicator(period=3)
+        indicator = ATRIndicator(period=3, symbols=["SPY"])
 
         # Low volatility data
         dates = pd.date_range(start="2024-01-01", periods=4, freq="D")
@@ -229,7 +229,7 @@ class TestATRIndicatorDailyBars:
         low_vol_atr = indicator.value
 
         # High volatility data
-        indicator2 = ATRIndicator(period=3)
+        indicator2 = ATRIndicator(period=3, symbols=["SPY"])
         data2 = pd.DataFrame(
             {
                 "Open": [100, 100, 100, 100],
@@ -269,7 +269,7 @@ class TestATRIndicatorHourlyBars:
 
     def test_hourly_atr_rolling_window(self):
         """Test ATR with hourly bars using rolling window (reset_daily=False)"""
-        indicator = ATRIndicator(period=5, period_unit=BarTimeInterval.HOUR, reset_daily=False)
+        indicator = ATRIndicator(period=5, symbols=["SPY"], period_unit=BarTimeInterval.HOUR, reset_daily=False)
         data = self.create_hourly_data("2024-01-01 09:00:00", 10)
 
         # Update at hour 6 (should have enough data)
@@ -280,7 +280,7 @@ class TestATRIndicatorHourlyBars:
 
     def test_hourly_atr_filters_data_up_to_current_time(self):
         """Test that update only uses data up to current datetime"""
-        indicator = ATRIndicator(period=3, period_unit=BarTimeInterval.HOUR, reset_daily=False)
+        indicator = ATRIndicator(period=3, symbols=["SPY"], period_unit=BarTimeInterval.HOUR, reset_daily=False)
 
         # Create 10 hours of data
         data = self.create_hourly_data("2024-01-01 09:00:00", 10)
@@ -321,7 +321,7 @@ class TestATRIndicatorResetDaily:
 
     def test_reset_daily_false_uses_all_bars(self):
         """Test that reset_daily=False uses bars across day boundaries"""
-        indicator = ATRIndicator(period=3, period_unit=BarTimeInterval.HOUR, reset_daily=False)
+        indicator = ATRIndicator(period=3, symbols=["SPY"], period_unit=BarTimeInterval.HOUR, reset_daily=False)
         data = self.create_multi_day_hourly_data()
 
         # Update at 11:00 on day 2 (should use bars from day 1 too)
@@ -332,7 +332,7 @@ class TestATRIndicatorResetDaily:
 
     def test_reset_daily_true_resets_at_day_boundary(self):
         """Test that reset_daily=True resets ATR at new day"""
-        indicator = ATRIndicator(period=3, period_unit=BarTimeInterval.HOUR, reset_daily=True)
+        indicator = ATRIndicator(period=3, symbols=["SPY"], period_unit=BarTimeInterval.HOUR, reset_daily=True)
         data = self.create_multi_day_hourly_data()
 
         # Initialize on day 1
@@ -346,7 +346,7 @@ class TestATRIndicatorResetDaily:
 
     def test_reset_daily_true_only_uses_current_day_bars(self):
         """Test that reset_daily=True only uses bars from current day"""
-        indicator = ATRIndicator(period=3, period_unit=BarTimeInterval.HOUR, reset_daily=True)
+        indicator = ATRIndicator(period=3, symbols=["SPY"], period_unit=BarTimeInterval.HOUR, reset_daily=True)
         data = self.create_multi_day_hourly_data()
 
         # Update on day 2 with enough bars in day 2
@@ -357,7 +357,7 @@ class TestATRIndicatorResetDaily:
 
     def test_reset_daily_tracks_current_date(self):
         """Test that _current_date is tracked when reset_daily=True"""
-        indicator = ATRIndicator(period=3, period_unit=BarTimeInterval.HOUR, reset_daily=True)
+        indicator = ATRIndicator(period=3, symbols=["SPY"], period_unit=BarTimeInterval.HOUR, reset_daily=True)
         data = self.create_multi_day_hourly_data()
 
         assert indicator._current_date is None
@@ -372,7 +372,7 @@ class TestATRIndicatorResetDaily:
 
     def test_reset_daily_false_with_hourly_does_not_reset(self):
         """Test that reset_daily=False doesn't reset ATR across days"""
-        indicator = ATRIndicator(period=3, period_unit=BarTimeInterval.HOUR, reset_daily=False)
+        indicator = ATRIndicator(period=3, symbols=["SPY"], period_unit=BarTimeInterval.HOUR, reset_daily=False)
         data = self.create_multi_day_hourly_data()
 
         # Initialize on day 1
@@ -387,7 +387,7 @@ class TestATRIndicatorResetDaily:
 
     def test_reset_daily_has_no_effect_on_daily_bars(self):
         """Test that reset_daily has no effect when using daily bars"""
-        indicator = ATRIndicator(period=3, period_unit=BarTimeInterval.DAY, reset_daily=True)
+        indicator = ATRIndicator(period=3, symbols=["SPY"], period_unit=BarTimeInterval.DAY, reset_daily=True)
 
         dates = pd.date_range(start="2024-01-01", periods=5, freq="D")
         data = pd.DataFrame(
@@ -407,9 +407,9 @@ class TestATRIndicatorResetDaily:
 
     def test_is_intraday_helper_method(self):
         """Test _is_intraday() helper method"""
-        daily_indicator = ATRIndicator(period=14, period_unit=BarTimeInterval.DAY)
-        hourly_indicator = ATRIndicator(period=14, period_unit=BarTimeInterval.HOUR)
-        minute_indicator = ATRIndicator(period=14, period_unit=BarTimeInterval.MINUTE)
+        daily_indicator = ATRIndicator(period=14, symbols=["SPY"], period_unit=BarTimeInterval.DAY)
+        hourly_indicator = ATRIndicator(period=14, symbols=["SPY"], period_unit=BarTimeInterval.HOUR)
+        minute_indicator = ATRIndicator(period=14, symbols=["SPY"], period_unit=BarTimeInterval.MINUTE)
 
         assert daily_indicator._is_intraday() is False
         assert hourly_indicator._is_intraday() is True
@@ -420,13 +420,13 @@ class TestATRIndicatorWarmUpPeriod:
     """Test warm_up_period property"""
 
     def test_warm_up_period_is_period_plus_one(self):
-        assert ATRIndicator(period=14).warm_up_period == 15
+        assert ATRIndicator(period=14, symbols=["SPY"]).warm_up_period == 15
 
     def test_warm_up_period_small(self):
-        assert ATRIndicator(period=1).warm_up_period == 2
+        assert ATRIndicator(period=1, symbols=["SPY"]).warm_up_period == 2
 
     def test_warm_up_period_large(self):
-        assert ATRIndicator(period=100).warm_up_period == 101
+        assert ATRIndicator(period=100, symbols=["SPY"]).warm_up_period == 101
 
 
 class TestATRIndicatorEdgeCases:
@@ -434,7 +434,7 @@ class TestATRIndicatorEdgeCases:
 
     def test_update_with_identical_prices(self):
         """Test ATR when all prices are identical (no volatility)"""
-        indicator = ATRIndicator(period=3)
+        indicator = ATRIndicator(period=3, symbols=["SPY"])
 
         dates = pd.date_range(start="2024-01-01", periods=4, freq="D")
         data = pd.DataFrame(
@@ -449,7 +449,7 @@ class TestATRIndicatorEdgeCases:
 
     def test_update_multiple_times_maintains_state(self):
         """Test that calling update multiple times maintains state correctly"""
-        indicator = ATRIndicator(period=3)
+        indicator = ATRIndicator(period=3, symbols=["SPY"])
 
         dates = pd.date_range(start="2024-01-01", periods=10, freq="D")
         data = pd.DataFrame(
@@ -483,12 +483,12 @@ class TestATRIndicatorEdgeCases:
 
     def test_value_property_returns_none_before_initialization(self):
         """Test that value property returns None before update"""
-        indicator = ATRIndicator(period=14)
+        indicator = ATRIndicator(period=14, symbols=["SPY"])
         assert indicator.value is None
 
     def test_name_property(self):
         """Test that name property is set correctly"""
-        indicator = ATRIndicator(period=14)
+        indicator = ATRIndicator(period=14, symbols=["SPY"])
         assert indicator.name == "ATR"
 
 
@@ -525,7 +525,7 @@ class TestATRGetValueAtBehavior:
     def test_all_bars_updated_has_historical_values(self):
         """When update() is called for every bar, get_value_at() returns a
         value for any bar that has been processed."""
-        atr = ATRIndicator(period=3)
+        atr = ATRIndicator(period=3, symbols=["SPY"])
         data = self._hourly_data()
         for date in data.index:
             atr.update(date, data)
@@ -533,14 +533,14 @@ class TestATRGetValueAtBehavior:
 
     def test_single_update_missing_historical_values(self):
         """A single update() at the latest bar does not populate earlier bars."""
-        atr = ATRIndicator(period=3)
+        atr = ATRIndicator(period=3, symbols=["SPY"])
         data = self._hourly_data()
         atr.update(_as_datetime(data.index[-1]), data)
         assert atr.get_value_at(_as_datetime(data.index[4])) is None
 
     def test_single_update_only_stores_one_value(self):
         """After a single update(), exactly one datetime has a stored value."""
-        atr = ATRIndicator(period=3)
+        atr = ATRIndicator(period=3, symbols=["SPY"])
         data = self._hourly_data()
         latest = data.index[-1]
         atr.update(_as_datetime(latest), data)
@@ -550,7 +550,7 @@ class TestATRGetValueAtBehavior:
 
     def test_all_bars_updated_stores_all_values(self):
         """After iterating every bar, every datetime past warm-up has a value."""
-        atr = ATRIndicator(period=3)
+        atr = ATRIndicator(period=3, symbols=["SPY"])
         data = self._hourly_data()
         for date in data.index:
             atr.update(date, data)
@@ -559,7 +559,7 @@ class TestATRGetValueAtBehavior:
 
     def test_daily_all_bars_updated_has_historical_values(self):
         """Daily-bar variant: full iteration stores values at every bar."""
-        atr = ATRIndicator(period=5)
+        atr = ATRIndicator(period=5, symbols=["SPY"])
         data = self._daily_data()
         for date in data.index:
             atr.update(date, data)
@@ -567,7 +567,7 @@ class TestATRGetValueAtBehavior:
 
     def test_daily_single_update_missing_historical_values(self):
         """Daily-bar variant: single update misses historical bars."""
-        atr = ATRIndicator(period=5)
+        atr = ATRIndicator(period=5, symbols=["SPY"])
         data = self._daily_data()
         atr.update(_as_datetime(data.index[-1]), data)
         assert atr.get_value_at(_as_datetime(data.index[10])) is None
@@ -575,7 +575,7 @@ class TestATRGetValueAtBehavior:
 
 class TestATRIndicatorPrecompute:
     def test_precompute_constant_tr_matches_update(self):
-        indicator = ATRIndicator(period=3)
+        indicator = ATRIndicator(period=3, symbols=["SPY"])
         dates = pd.date_range(start="2024-01-01", periods=4, freq="D")
         data = pd.DataFrame(
             {
@@ -589,7 +589,7 @@ class TestATRIndicatorPrecompute:
         )
         indicator.precompute(data)
         assert indicator.get_value_at(datetime(2024, 1, 4)) == 20.0
-        iterative = ATRIndicator(period=3)
+        iterative = ATRIndicator(period=3, symbols=["SPY"])
         iterative.update(datetime(2024, 1, 4), data)
         assert iterative.value == 20.0
 
@@ -605,10 +605,10 @@ class TestATRIndicatorPrecompute:
             },
             index=dates,
         )
-        iterative = ATRIndicator(period=3)
+        iterative = ATRIndicator(period=3, symbols=["SPY"])
         for ts in data.index:
             iterative.update(ts, data)
-        vectorized = ATRIndicator(period=3)
+        vectorized = ATRIndicator(period=3, symbols=["SPY"])
         vectorized.precompute(data)
         for ts in data.index[iterative.warm_up_period - 1 :]:
             assert iterative.get_value_at(ts) == pytest.approx(vectorized.get_value_at(ts))
@@ -625,11 +625,11 @@ class TestATRIndicatorPrecompute:
             },
             index=dates,
         )
-        iterative = ATRIndicator(period=3)
+        iterative = ATRIndicator(period=3, symbols=["SPY"])
         for ts in data.index:
             iterative.update(ts, data)
 
-        indicator = ATRIndicator(period=3)
+        indicator = ATRIndicator(period=3, symbols=["SPY"])
         indicator.precompute(data.iloc[:4])
         last = _as_datetime(dates[4])
         indicator.update(last, data)

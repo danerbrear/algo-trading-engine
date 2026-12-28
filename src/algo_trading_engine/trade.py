@@ -18,6 +18,8 @@ from algo_trading_engine._internal.common.trading_engine import (
     TradingEngine,
     compute_paper_trading_fetch_start_date,
     make_rt_option_bar,
+    optional_dynamic_universe,
+    optional_static_universe,
 )
 from algo_trading_engine._internal.trade.capital_manager import CapitalManager
 from algo_trading_engine._internal.trade.recommendation_engine import InteractiveStrategyRecommender
@@ -63,9 +65,11 @@ class PaperTradingEngine(TradingEngine):
             config: Paper trading configuration
             options_handler: Options handler instance (optional, will be extracted from strategy if not provided)
         """
-        if strategy.universe is None:
+        static = optional_static_universe(strategy)
+        clock_universe = static if static is not None else optional_dynamic_universe(strategy)
+        if clock_universe is None:
             raise ValueError("Strategy has no universe")
-        super().__init__(strategy, strategy.universe, config=config, bar_interval=config.bar_interval)
+        super().__init__(strategy, clock_universe, config=config, bar_interval=config.bar_interval)
 
         self._positions: List["Position"] = []
         self._closed_positions: List[dict] = []
@@ -133,11 +137,7 @@ class PaperTradingEngine(TradingEngine):
 
         # Check for open positions and display status (recommendation-relevant -> stdout via log_and_echo).
         # Scope by strategy_name so one strategy's Lambda run does not load another strategy's Dynamo rows.
-        primary_symbol = self.universe.symbols[0]
-        open_records = store.get_open_positions(
-            symbol=primary_symbol,
-            strategy_name=strategy_name,
-        )
+        open_records = store.get_open_positions(strategy_name=strategy_name)
         if open_records:
             log_and_echo(f"Open positions found: {len(open_records)}")
             statuses = recommender.get_open_positions_status(run_date)
@@ -183,17 +183,30 @@ class PaperTradingEngine(TradingEngine):
         indicators = self._strategy.indicators
         if not indicators:
             return
-        data = self.data
-        if data is None or data.empty:
-            raise IndicatorUpdateError(f"Cannot update indicators for {date} without market data")
+        static = optional_static_universe(self._strategy)
+        if static is None:
+            raise IndicatorUpdateError(f"Cannot update indicators for {date} without a static universe")
         for indicator in indicators:
-            if date in indicator.get_values().index:
-                continue
-            try:
-                indicator.update(date, data)
-            except Exception as exc:
-                get_logger().error(f"Error updating indicator {indicator.name}: {exc}")
-                raise IndicatorUpdateError(f"Indicator {indicator.name} failed to update for {date}: {exc}") from exc
+            for symbol in indicator.symbols:
+                if date in indicator.get_values().index:
+                    continue
+                try:
+                    frame = static.frame(symbol)
+                except KeyError as exc:
+                    raise IndicatorUpdateError(
+                        f"Cannot update indicator {indicator.name} for {date} without market data for {symbol}"
+                    ) from exc
+                if frame.empty:
+                    raise IndicatorUpdateError(
+                        f"Cannot update indicator {indicator.name} for {date} without market data for {symbol}"
+                    )
+                try:
+                    indicator.update(date, frame)
+                except Exception as exc:
+                    get_logger().error(f"Error updating indicator {indicator.name}: {exc}")
+                    raise IndicatorUpdateError(
+                        f"Indicator {indicator.name} failed to update for {date}: {exc}"
+                    ) from exc
 
     def get_positions(self) -> List["Position"]:
         """Get current open positions."""
@@ -253,7 +266,9 @@ class PaperTradingEngine(TradingEngine):
             strategy.get_contract_list_for_date = get_contract_list_for_date
             strategy.get_option_bar = get_option_bar
             strategy.get_options_chain = get_options_chain
-        if strategy.universe is None:
+        static = optional_static_universe(strategy)
+        dynamic = optional_dynamic_universe(strategy)
+        if static is None and dynamic is None:
             raise ValueError("Strategy has no universe")
 
         strategy.use_snapshot_for_current_bar = True
@@ -263,19 +278,26 @@ class PaperTradingEngine(TradingEngine):
 
         retriever = DataRetriever(use_cache=config.use_cache)
         strategy.set_treasury_rates(retriever.load_treasury_rates(today, today))
-        strategy.universe.load(retriever, config.bar_interval, fetch_start_date, fetch_end)
+        if static is not None:
+            static.prepare(retriever, config.bar_interval, fetch_start_date, fetch_end)
+        if dynamic is not None:
+            dynamic.prepare(retriever, config.bar_interval, fetch_start_date, fetch_end)
+            dynamic.load_bar(today)
 
-        for symbol in strategy.universe.symbols:
-            frame = strategy.universe.frame(symbol)
-            if frame is None or len(frame) == 0:
-                raise ValueError(f"Failed to fetch data for {symbol}")
-            get_logger().info(
-                f"Fetched {len(frame)} data points for {symbol} from {frame.index[0]} to {frame.index[-1]}"
-            )
-            live_price = retriever.get_live_price(symbol)
-            if live_price is not None:
-                updated = apply_live_quote(frame, live_price, today, config.bar_interval)
-                strategy.universe.replace(symbol, updated)
+        for universe in (static, dynamic):
+            if universe is None:
+                continue
+            for symbol in universe.symbols:
+                frame = universe.frame(symbol)
+                if frame is None or len(frame) == 0:
+                    raise ValueError(f"Failed to fetch data for {symbol}")
+                get_logger().info(
+                    f"Fetched {len(frame)} data points for {symbol} from {frame.index[0]} to {frame.index[-1]}"
+                )
+                live_price = retriever.get_live_price(symbol)
+                if live_price is not None:
+                    updated = apply_live_quote(frame, live_price, today, config.bar_interval)
+                    universe.replace(symbol, updated)
 
         engine = cls(strategy=strategy, config=config, options_handler=options_handler)
 

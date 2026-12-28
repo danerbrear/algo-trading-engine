@@ -2,7 +2,7 @@ from enum import Enum
 
 
 class StrategyType(Enum):
-    """Enum for strategy types (options only)."""
+    """Enum for strategy types."""
 
     CALL_CREDIT_SPREAD = "call_credit_spread"
     PUT_CREDIT_SPREAD = "put_credit_spread"
@@ -12,3 +12,4 @@ class StrategyType(Enum):
     SHORT_CALL = "short_call"
     LONG_PUT = "long_put"
     SHORT_PUT = "short_put"
+    LONG_STOCK = "long_stock"

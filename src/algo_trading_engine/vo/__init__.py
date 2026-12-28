@@ -19,6 +19,8 @@ from algo_trading_engine.vo.position import (
     DebitSpreadPosition,
     LongCallPosition,
     LongPutPosition,
+    LongStockPosition,
+    OptionPosition,
     Position,
     ShortCallPosition,
     ShortPutPosition,
@@ -27,8 +29,11 @@ from algo_trading_engine.vo.position import (
 )
 from algo_trading_engine.vo.treasury_rates import TreasuryRates
 from algo_trading_engine.vo.universe import (
+    DynamicUniverse,
+    StaticUniverse,
     Universe,
     UniverseSet,
+    UniverseStore,
     default_ohlcv_schema,
     identity_post_load,
 )
@@ -43,12 +48,14 @@ from algo_trading_engine.vo.value_objects import (
 
 __all__ = [
     "Position",
+    "OptionPosition",
     "SpreadPosition",
     "CreditSpreadPosition",
     "DebitSpreadPosition",
     "LongCallPosition",
     "ShortCallPosition",
     "LongPutPosition",
+    "LongStockPosition",
     "ShortPutPosition",
     "create_position",
     "Option",
@@ -61,6 +68,9 @@ __all__ = [
     "PriceRange",
     "Volatility",
     "Universe",
+    "StaticUniverse",
+    "DynamicUniverse",
+    "UniverseStore",
     "UniverseSet",
     "default_ohlcv_schema",
     "identity_post_load",

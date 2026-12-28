@@ -62,6 +62,22 @@ def make_rt_option_bar(
     return _get_rt_option_bar
 
 
+def optional_static_universe(strategy: Strategy) -> Optional[Universe]:
+    """Return ``strategy``'s static universe, or None when it has none."""
+    try:
+        return strategy.universe
+    except ValueError:
+        return None
+
+
+def optional_dynamic_universe(strategy: Strategy) -> Optional[Universe]:
+    """Return ``strategy``'s dynamic universe, or None when it has none."""
+    try:
+        return strategy.dynamic_universe
+    except ValueError:
+        return None
+
+
 class TradingEngine(ABC):
     """
     Abstract base class for trading engines.
@@ -90,13 +106,8 @@ class TradingEngine(ABC):
 
     @property
     def universe(self) -> Universe:
-        """Loaded market data for all symbols in the engine universe."""
+        """Clock universe used for the bar calendar (static when present)."""
         return self._universe
-
-    @property
-    def data(self) -> pd.DataFrame:
-        """Primary symbol frame (first symbol in the universe)."""
-        return self._universe.frame(self._universe.symbols[0])
 
     @property
     @abstractmethod
@@ -141,42 +152,47 @@ class TradingEngine(ABC):
         """
 
     def precompute_indicators(self) -> None:
-        """Vectorized indicator fill for all bars in each universe symbol frame."""
+        """Vectorized indicator fill from the static universe frames per indicator symbols."""
         if not self._strategy.indicators:
             return
+        static = optional_static_universe(self._strategy)
+        if static is None:
+            return
         bar_count = 0
-        for symbol in self._universe.symbols:
-            try:
-                frame = self._universe.frame(symbol)
-            except KeyError as exc:
-                raise ValueError(f"Cannot precompute indicators without data for {symbol}") from exc
-            if frame.empty:
-                raise ValueError(f"Cannot precompute indicators without data for {symbol}")
-            for indicator in self._strategy.indicators:
+        symbol_count = 0
+        for indicator in self._strategy.indicators:
+            for symbol in indicator.symbols:
+                try:
+                    frame = static.frame(symbol)
+                except KeyError as exc:
+                    raise ValueError(f"Cannot precompute indicators without data for {symbol}") from exc
+                if frame.empty:
+                    raise ValueError(f"Cannot precompute indicators without data for {symbol}")
                 indicator.precompute(frame)
-            bar_count += len(frame)
+                bar_count += len(frame)
+                symbol_count += 1
         get_logger().info(
             f"Indicator precompute complete: {len(self._strategy.indicators)} indicator(s), "
-            f"{bar_count} bar(s) across {len(self._universe.symbols)} symbol(s)"
+            f"{bar_count} bar(s) across {symbol_count} symbol(s)"
         )
 
-    def get_current_volumes_for_position(self, position: Position, date: Optional[datetime] = None) -> list[int | None]:
+    def get_current_volumes_for_position(
+        self, position: Position, date: Optional[datetime] = None
+    ) -> list[Optional[int]]:
         """
         Return the volume already stored on each leg.
 
         ``Strategy._update_positions`` refreshes those volumes for ``date`` before
         close checks, so this does not fetch another option bar.
         """
-        if not getattr(position, "legs", None):
+        current_volumes = position.stored_volumes()
+        if not current_volumes:
             return []
 
-        current_volumes: list[Optional[int]] = []
         as_of = date.date() if date is not None else None
-        for option in position.legs:
-            volume = getattr(option, "volume", None)
+        for volume in current_volumes:
             if volume is None:
-                get_logger().warning(f"No volume on {getattr(option, 'ticker', option)} for {as_of}")
-            current_volumes.append(volume)
+                get_logger().warning(f"No volume on {position} for {as_of}")
         return current_volumes
 
     def compute_exit_price(self, position: Position, date: datetime) -> Optional[float]:
@@ -193,10 +209,6 @@ class TradingEngine(ABC):
             Exit price or None if unavailable
         """
         try:
-            if not position.legs:
-                get_logger().warning("Position has no legs")
-                return None
-
             underlying_price = self.strategy.get_current_underlying_price(
                 date,
                 position.symbol,
@@ -242,9 +254,7 @@ class TradingEngine(ABC):
                 remove_position(date, position, close_price, underlying_price, current_volumes)
 
             if self._should_close_due_to_assignment(position, date):
-                get_logger().info(
-                    f"Position {str(position)} expired or near expiration (days to exp: {position.get_days_to_expiration(date)})"
-                )
+                get_logger().info(f"Position {str(position)} expired or near expiration")
                 close_position(0.0, current_underlying_price)
             elif self._should_close_due_to_profit_target(position, exit_price):
                 get_logger().info(f"Profit target hit for {str(position)} at exit {exit_price}")
@@ -289,23 +299,59 @@ class TradingEngine(ABC):
                 raise ValueError("Failed to fetch live price from DataRetriever.")
         else:
             # Historical date - return Close price from data
-            if self._strategy.universe is None:
+            frame = self._strategy_frame(symbol)
+            if frame is None:
+                frame = self._fetch_historical_frame(symbol, date)
+            if frame is None:
                 return None
+            return self._close_from_frame(frame, date)
+
+    def _strategy_frame(self, symbol: str) -> Optional[pd.DataFrame]:
+        for universe in (optional_static_universe(self._strategy), optional_dynamic_universe(self._strategy)):
+            if universe is None:
+                continue
             try:
-                frame = self._strategy.universe.frame(symbol)
-                return float(frame.loc[date]["Close"])
-            except (KeyError, IndexError):
-                try:
-                    frame = self._strategy.universe.frame(symbol)
-                    return float(frame.loc[frame.index <= date]["Close"].iloc[-1])
-                except (IndexError, KeyError) as e:
-                    raise ValueError(f"Could not find price data for date {date.date()}") from e
+                return universe.frame(symbol)
+            except KeyError:
+                continue
+        return None
+
+    def _fetch_historical_frame(self, symbol: str, date: datetime) -> Optional[pd.DataFrame]:
+        """Fetch the bar for a symbol that is no longer in the loaded universe."""
+        if self.bar_interval is None:
+            return None
+        use_cache = True
+        config = self._config
+        if config is not None and hasattr(config, "use_cache"):
+            use_cache = config.use_cache
+        session_date = date.strftime(DateFormats.ISO_DATE)
+        try:
+            fetched = DataRetriever(use_cache=use_cache).fetch_data_for_period(
+                symbol,
+                self.bar_interval,
+                session_date,
+                session_date,
+            )
+        except ValueError:
+            return None
+        if fetched is None or fetched.empty:
+            return None
+        return fetched
+
+    def _close_from_frame(self, frame: pd.DataFrame, date: datetime) -> float:
+        try:
+            return float(frame.loc[date]["Close"])
+        except (KeyError, IndexError):
+            try:
+                return float(frame.loc[frame.index <= date]["Close"].iloc[-1])
+            except (IndexError, KeyError) as e:
+                raise ValueError(f"Could not find price data for date {date.date()}") from e
 
     def _should_close_due_to_assignment(self, position: Position, date: datetime) -> bool:
         if UniversalCloseCondition.ASSIGNMENT not in self.strategy.universal_close_conditions:
             return False
         try:
-            return position.get_days_to_expiration(date) < 1
+            return position.is_expired(date)
         except Exception:
             return False
 

@@ -320,9 +320,10 @@ class TestPaperTradingEngineFromConfig:
 
     def _strategy_with_universe(self, symbol: str, frame: pd.DataFrame) -> MagicMock:
         loaded = universe_from_frame(symbol, frame)
-        loaded.load = Mock()
+        loaded.prepare = Mock()
         mock_strategy = MagicMock()
         mock_strategy.universe = loaded
+        mock_strategy.dynamic_universe = None
         mock_strategy.set_treasury_rates = Mock()
         mock_strategy.indicators = []
         mock_strategy.options_handler = None
@@ -361,8 +362,8 @@ class TestPaperTradingEngineFromConfig:
         PaperTradingEngine.from_config(config)
         mock_compute_start.assert_called_once()
         mock_data_retriever.assert_called_once_with(use_cache=True)
-        mock_strategy.universe.load.assert_called_once()
-        assert mock_strategy.universe.load.call_args[0][2] == "2024-06-01"
+        mock_strategy.universe.prepare.assert_called_once()
+        assert mock_strategy.universe.prepare.call_args[0][2] == "2024-06-01"
 
     @patch("algo_trading_engine.trade.apply_live_quote")
     @patch("algo_trading_engine.trade.market_now", return_value=datetime(2026, 11, 11, 10, 30))
@@ -447,7 +448,7 @@ class TestCustomDecisionStore:
                 assert call_args[1] is custom_store, "Recommender should receive the custom DecisionStore"
             else:
                 assert call_kwargs.get("decision_store", mock_rec_cls.call_args[0][1]) is custom_store
-            custom_store.get_open_positions.assert_called_once_with(symbol="SPY", strategy_name="credit_spread")
+            custom_store.get_open_positions.assert_called_once_with(strategy_name="credit_spread")
 
     def test_engine_falls_back_to_json_store_when_none(
         self, mock_strategy, mock_options_handler, monkeypatch, tmp_path
@@ -631,7 +632,7 @@ class TestStrategyCallbacksFromPaperTradingEngine:
 
 class _RecordingIndicator(Indicator):
     def __init__(self, name="recording", should_fail=False):
-        super().__init__(name)
+        super().__init__(name, symbols=["SPY"])
         self.should_fail = should_fail
         self.updates = []
 
@@ -666,7 +667,7 @@ class TestPaperTradingIndicatorUpdate:
         strategy = _IndicatorStrategy()
         strategy.add_indicator(indicator)
         dates = pd.date_range("2024-01-01", periods=5, freq="D")
-        load_strategy_frame(strategy, pd.DataFrame({"Close": [1, 2, 3, 4, 5]}, index=dates))
+        load_strategy_frame(strategy, pd.DataFrame({"Close": [1, 2, 3, 4, 5]}, index=dates), symbol="SPY")
         config = PaperTradingConfig(strategy_type="credit_spread")
         return PaperTradingEngine(strategy, config, options_handler=MagicMock())
 
@@ -676,7 +677,8 @@ class TestPaperTradingIndicatorUpdate:
         run_date = datetime(2024, 6, 1, 15, 30)
         engine.update_indicators(run_date)
         assert indicator.updates[0][0] == run_date
-        assert indicator.updates[0][1] is engine.strategy.universe.frame("SPY")
+        universe = engine.strategy.universe
+        assert indicator.updates[0][1] is universe.frame("SPY")
 
     def test_skips_a_timestamp_already_precomputed(self):
         indicator = _RecordingIndicator()
@@ -684,6 +686,25 @@ class TestPaperTradingIndicatorUpdate:
         run_date = datetime(2024, 1, 3)
         indicator._values[run_date] = 1.0
         engine.update_indicators(run_date)
+        assert indicator.updates == []
+
+    def test_raises_when_indicator_symbol_has_no_frame(self):
+        indicator = _RecordingIndicator()
+        engine = self._engine(indicator)
+        engine.strategy.universe._frames.clear()
+
+        with pytest.raises(IndicatorUpdateError, match="without market data for SPY"):
+            engine.update_indicators(datetime(2024, 6, 1))
+        assert indicator.updates == []
+
+    def test_raises_when_indicator_symbol_frame_is_empty(self):
+        indicator = _RecordingIndicator()
+        engine = self._engine(indicator)
+        universe = engine.strategy.universe
+        universe._frames["SPY"] = universe.frame("SPY").iloc[0:0]
+
+        with pytest.raises(IndicatorUpdateError, match="without market data for SPY"):
+            engine.update_indicators(datetime(2024, 6, 1))
         assert indicator.updates == []
 
     def test_stops_on_the_first_failure(self):
@@ -695,7 +716,7 @@ class TestPaperTradingIndicatorUpdate:
         strategy.add_indicator(failing)
         strategy.add_indicator(later)
         dates = pd.date_range("2024-01-01", periods=3, freq="D")
-        load_strategy_frame(strategy, pd.DataFrame({"Close": [1, 2, 3]}, index=dates))
+        load_strategy_frame(strategy, pd.DataFrame({"Close": [1, 2, 3]}, index=dates), symbol="SPY")
         engine = PaperTradingEngine(
             strategy,
             PaperTradingConfig(strategy_type="credit_spread"),
@@ -712,7 +733,7 @@ class TestPaperTradingIndicatorUpdate:
         strategy = _IndicatorStrategy()
         strategy.add_indicator(indicator)
         dates = pd.date_range("2024-01-01", periods=3, freq="D")
-        load_strategy_frame(strategy, pd.DataFrame({"Close": [1, 2, 3]}, index=dates))
+        load_strategy_frame(strategy, pd.DataFrame({"Close": [1, 2, 3]}, index=dates), symbol="SPY")
         config = PaperTradingConfig(
             strategy_type="credit_spread",
             api_key="test_api_key",

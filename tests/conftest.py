@@ -11,7 +11,7 @@ from pandera.pandas import DataFrameSchema
 
 from algo_trading_engine.strategy import Strategy
 from algo_trading_engine.vo import TreasuryRates, Universe
-from algo_trading_engine.vo.universe import identity_post_load
+from algo_trading_engine.vo.universe import StaticUniverse, identity_post_load
 
 # Non-interactive backend before any test imports matplotlib.
 os.environ.setdefault("MPLBACKEND", "Agg")
@@ -19,7 +19,7 @@ os.environ.setdefault("MPLBACKEND", "Agg")
 
 def universe_from_frame(symbol: str, data: pd.DataFrame, schema=None) -> Universe:
     """Build a single-symbol universe from an in-memory OHLCV frame."""
-    universe = Universe([symbol], schema=schema)
+    universe = StaticUniverse([symbol], schema=schema)
     _store_fixture_frame(universe, symbol, data)
     return universe
 
@@ -33,9 +33,9 @@ def load_strategy_frame(
 ) -> None:
     """Store ``data`` on the strategy's instance universe."""
     universe = strategy.universe
-    if universe is None:
-        raise ValueError("Strategy has no universe")
-    key = symbol if symbol is not None else universe.symbols[0]
+    if symbol is None:
+        raise ValueError("symbol is required when loading a strategy frame")
+    key = symbol
     _store_fixture_frame(universe, key, data)
     strategy.set_treasury_rates(treasury_rates)
 
