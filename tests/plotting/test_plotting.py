@@ -52,6 +52,19 @@ def test_build_plot_spec_does_not_import_matplotlib():
         assert "matplotlib" not in sys.modules
 
 
+def test_build_plot_spec_promotes_datetime_index_to_timestamp_column():
+    frame = pd.DataFrame(
+        {"Close": [1.0, 2.0]},
+        index=pd.DatetimeIndex(["2024-01-01", "2024-01-02"], name="date"),
+    )
+    spec = build_plot_spec(frame, name="price")
+    assert list(spec.frame.columns[:1]) == ["timestamp"]
+    pd.testing.assert_series_equal(
+        spec.frame["timestamp"].reset_index(drop=True),
+        pd.Series(pd.to_datetime(["2024-01-01", "2024-01-02"]), name="timestamp"),
+    )
+
+
 def test_plot_payload_equity_curve_round_trip():
     original = pd.DataFrame(
         {

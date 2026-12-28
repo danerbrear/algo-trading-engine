@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from pathlib import Path
-from collections.abc import Hashable, Sequence
+from collections.abc import Sequence
 from typing import Any
 
 import numpy as np
@@ -24,8 +24,8 @@ def _ensure_x_column(frame: pd.DataFrame, x: str) -> pd.DataFrame:
             if not isinstance(result.index, pd.DatetimeIndex):
                 raise ValueError("Plot DataFrame requires a DatetimeIndex or a 'timestamp' column")
             result = result.reset_index()
-            index_name = result.columns[0]
-            if isinstance(index_name, Hashable) and index_name != "timestamp":
+            index_name = str(result.columns[0])
+            if index_name != "timestamp":
                 result = result.rename(columns={index_name: "timestamp"})
             result["timestamp"] = pd.to_datetime(result["timestamp"])
         else:
