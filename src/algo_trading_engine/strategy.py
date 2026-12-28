@@ -212,7 +212,9 @@ class Strategy(ABC):
                 Signature: (date, position, exit_price, underlying_price=None, current_volumes=None)
         """
         if not self._update_positions(date, positions):
-            get_logger().warning("Error updating positions.")
+            get_logger().warning(
+                "Could not update each open position's quote and timestamp with the current option bar."
+            )
 
     @abstractmethod
     def on_end(
