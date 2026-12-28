@@ -44,8 +44,6 @@ class MyCustomStrategy(Strategy):
         """
         super().on_new_date(date, positions, add_position, remove_position)
         get_logger().info(f"on_new_date called for date: {date}")
-        if self.universe is None:
-            raise ValueError(f"{type(self).__name__} has no static universe")
         for symbol in self.universe.symbols:
             symbol_positions = tuple(p for p in positions if p.symbol == symbol)
             if len(symbol_positions) == 0:

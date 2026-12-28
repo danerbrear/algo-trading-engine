@@ -117,8 +117,6 @@ class TestVelocitySignalMomentumStrategyEnhancements:
         frame["Dividends"] = 0.0
         frame["Stock Splits"] = 0.0
         universe = self.strategy.universe
-        if universe is None:
-            raise ValueError("Strategy has no universe")
         universe.replace("SPY", frame)
         data = universe.frame("SPY")
         assert "SMA_15" in data.columns
@@ -209,8 +207,6 @@ class TestCreditSpreadStrategyEnhancements:
             index=dates,
         )
         universe = self.strategy.universe
-        if universe is None:
-            raise ValueError("Strategy has no universe")
         universe.post_load = identity_post_load
         load_strategy_frame(self.strategy, self.sample_data, symbol="SPY")
 

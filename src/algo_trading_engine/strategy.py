@@ -149,23 +149,37 @@ class Strategy(ABC):
         post_load = self._validated_universe_post_load()
         universe_set = getattr(type(self), "universe_set", None)
         if universe_set:
-            self.universe: Optional[Universe] = StaticUniverse(
+            self._universe: Optional[Universe] = StaticUniverse(
                 universe_set,
                 schema=schema,
                 post_load=post_load,
             )
         else:
-            self.universe = None
+            self._universe = None
         if universe_store is not None:
-            self.dynamic_universe: Optional[Universe] = DynamicUniverse(
+            self._dynamic_universe: Optional[Universe] = DynamicUniverse(
                 universe_store,
                 schema=schema,
                 post_load=post_load,
             )
         else:
-            self.dynamic_universe = None
-        if self.universe is None and self.dynamic_universe is None:
+            self._dynamic_universe = None
+        if self._universe is None and self._dynamic_universe is None:
             raise TypeError(f"{type(self).__name__} must define universe_set and/or pass universe_store")
+
+    @property
+    def universe(self) -> Universe:
+        """Static universe, raising when this strategy has none."""
+        if self._universe is None:
+            raise ValueError(f"{type(self).__name__} has no static universe")
+        return self._universe
+
+    @property
+    def dynamic_universe(self) -> Universe:
+        """Dynamic universe, raising when this strategy has none."""
+        if self._dynamic_universe is None:
+            raise ValueError(f"{type(self).__name__} has no dynamic universe")
+        return self._dynamic_universe
 
     @property
     def warm_up_period(self) -> int:
@@ -368,7 +382,7 @@ class Strategy(ABC):
 
     def _frame_for_symbol(self, symbol: str) -> pd.DataFrame:
         key = symbol.upper()
-        for universe in (self.universe, self.dynamic_universe):
+        for universe in (self._universe, self._dynamic_universe):
             if universe is None or key not in universe.symbols:
                 continue
             try:

@@ -678,8 +678,6 @@ class TestPaperTradingIndicatorUpdate:
         engine.update_indicators(run_date)
         assert indicator.updates[0][0] == run_date
         universe = engine.strategy.universe
-        if universe is None:
-            raise ValueError("Strategy has no universe")
         assert indicator.updates[0][1] is universe.frame("SPY")
 
     def test_skips_a_timestamp_already_precomputed(self):
@@ -688,6 +686,25 @@ class TestPaperTradingIndicatorUpdate:
         run_date = datetime(2024, 1, 3)
         indicator._values[run_date] = 1.0
         engine.update_indicators(run_date)
+        assert indicator.updates == []
+
+    def test_raises_when_indicator_symbol_has_no_frame(self):
+        indicator = _RecordingIndicator()
+        engine = self._engine(indicator)
+        engine.strategy.universe._frames.clear()
+
+        with pytest.raises(IndicatorUpdateError, match="without market data for SPY"):
+            engine.update_indicators(datetime(2024, 6, 1))
+        assert indicator.updates == []
+
+    def test_raises_when_indicator_symbol_frame_is_empty(self):
+        indicator = _RecordingIndicator()
+        engine = self._engine(indicator)
+        universe = engine.strategy.universe
+        universe._frames["SPY"] = universe.frame("SPY").iloc[0:0]
+
+        with pytest.raises(IndicatorUpdateError, match="without market data for SPY"):
+            engine.update_indicators(datetime(2024, 6, 1))
         assert indicator.updates == []
 
     def test_stops_on_the_first_failure(self):

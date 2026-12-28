@@ -21,8 +21,6 @@ from algo_trading_engine.enums import OptionType
 
 
 def _benchmark_frame(strategy: Strategy) -> pd.DataFrame:
-    if strategy.universe is None:
-        raise ValueError("strategy must have a static universe for benchmark tests")
     return strategy.universe.frame("SPY")
 
 

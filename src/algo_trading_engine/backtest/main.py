@@ -23,7 +23,11 @@ from algo_trading_engine.logging.logger import log_and_echo
 from algo_trading_engine._internal.common.progress_tracker import ProgressTracker, set_global_progress_tracker
 from algo_trading_engine.gui import RunObserver
 from ._strategy_builder import StrategyFactory, create_strategy_from_args
-from algo_trading_engine._internal.common.trading_engine import TradingEngine
+from algo_trading_engine._internal.common.trading_engine import (
+    TradingEngine,
+    optional_dynamic_universe,
+    optional_static_universe,
+)
 from algo_trading_engine._internal.util.market_clock import market_now, market_time
 from algo_trading_engine._internal.util.date_formats import DateFormats
 from algo_trading_engine.models.config import BacktestConfig as BacktestConfigDTO, PaperTradingConfig
@@ -51,9 +55,8 @@ class BacktestEngine(TradingEngine):
         plot_config=None,
         config: Optional[EngineConfig] = None,
     ):
-        if strategy.universe is None and strategy.dynamic_universe is None:
-            raise ValueError("Strategy has no universe")
-        clock_universe = strategy.universe if strategy.universe is not None else strategy.dynamic_universe
+        static = optional_static_universe(strategy)
+        clock_universe = static if static is not None else optional_dynamic_universe(strategy)
         if clock_universe is None:
             raise ValueError("Strategy has no universe")
         super().__init__(strategy, clock_universe, config=config, bar_interval=bar_interval)
@@ -170,16 +173,18 @@ class BacktestEngine(TradingEngine):
         fetch_end = config.end_date.strftime(DateFormats.ISO_DATE)
 
         strategy.set_treasury_rates(retriever.load_treasury_rates(config.start_date, config.end_date))
-        if strategy.universe is not None:
-            strategy.universe.prepare(retriever, config.bar_interval, fetch_start, fetch_end)
-        if strategy.dynamic_universe is not None:
-            strategy.dynamic_universe.prepare(retriever, config.bar_interval, fetch_start, fetch_end)
+        static = optional_static_universe(strategy)
+        dynamic = optional_dynamic_universe(strategy)
+        if static is not None:
+            static.prepare(retriever, config.bar_interval, fetch_start, fetch_end)
+        if dynamic is not None:
+            dynamic.prepare(retriever, config.bar_interval, fetch_start, fetch_end)
         strategy.set_plot_config(config.plot_config)
 
         static_symbols: set[str] = set()
-        if strategy.universe is not None:
-            for symbol in strategy.universe.symbols:
-                frame = strategy.universe.frame(symbol)
+        if static is not None:
+            for symbol in static.symbols:
+                frame = static.frame(symbol)
                 get_logger().info(f"Data shape for {symbol}")
                 get_logger().info(f"Data describe ({symbol}):\n{frame.describe().to_string()}")
                 get_logger().info(f"Data head ({symbol}):\n{frame.head(5).to_string()}")
@@ -187,12 +192,12 @@ class BacktestEngine(TradingEngine):
                 static_symbols.add(symbol)
 
         benchmark_ticker = config.benchmark_ticker
-        if benchmark_ticker is None and strategy.universe is not None and len(strategy.universe.symbols) == 1:
-            benchmark_ticker = strategy.universe.symbols[0]
+        if benchmark_ticker is None and static is not None and len(static.symbols) == 1:
+            benchmark_ticker = static.symbols[0]
 
         benchmark_data: Optional[pd.DataFrame] = None
-        if benchmark_ticker and strategy.universe is not None and benchmark_ticker in static_symbols:
-            benchmark_data = strategy.universe.frame(benchmark_ticker)
+        if benchmark_ticker and static is not None and benchmark_ticker in static_symbols:
+            benchmark_data = static.frame(benchmark_ticker)
         elif benchmark_ticker:
             benchmark_data = retriever.fetch_data_for_period(
                 benchmark_ticker,
@@ -240,7 +245,8 @@ class BacktestEngine(TradingEngine):
 
         # Bars in [start_date, end_date] via label slice on the frame — Index[datetime:]
         # hits DatetimeArray slicing and raises on current pandas.
-        clock = self.strategy.universe if self.strategy.universe is not None else self.strategy.dynamic_universe
+        static = optional_static_universe(self.strategy)
+        clock = static if static is not None else optional_dynamic_universe(self.strategy)
         if clock is None:
             raise ValueError("Strategy has no universe")
         if self.bar_interval is None:
@@ -281,7 +287,7 @@ class BacktestEngine(TradingEngine):
         get_logger().info(f"Running backtest on {len(date_range)} trading days")
         get_logger().info(f"   Date range: {range_start.date()} to {range_end.date()}")
 
-        dynamic = self.strategy.dynamic_universe
+        dynamic = optional_dynamic_universe(self.strategy)
         for _, date in enumerate(date_range):
             if dynamic is not None:
                 dynamic.load_bar(market_time(date))
@@ -434,7 +440,8 @@ class BacktestEngine(TradingEngine):
         log_and_echo(f"   Benchmark return dollars: ${benchmark_return:+.2f}")
         if self.bar_interval is None:
             raise ValueError("bar_interval is required to run a backtest")
-        clock = self.strategy.universe if self.strategy.universe is not None else self.strategy.dynamic_universe
+        static = optional_static_universe(self.strategy)
+        clock = static if static is not None else optional_dynamic_universe(self.strategy)
         if clock is None:
             raise ValueError("Strategy has no universe")
         trading_days = len(clock.clock(self.start_date, self.end_date, self.bar_interval))

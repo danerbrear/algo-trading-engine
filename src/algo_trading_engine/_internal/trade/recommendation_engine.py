@@ -12,6 +12,7 @@ from algo_trading_engine.enums import StrategyType
 from algo_trading_engine.database.decision_store import DecisionStore, generate_decision_id
 from algo_trading_engine.dto import DecisionResponseDTO, ProposedPositionRequestDTO
 from algo_trading_engine._internal.trade.capital_manager import CapitalManager
+from algo_trading_engine._internal.common.trading_engine import optional_dynamic_universe, optional_static_universe
 from algo_trading_engine.logging import get_logger
 from algo_trading_engine.logging.logger import log_and_echo
 
@@ -151,7 +152,7 @@ class InteractiveStrategyRecommender:
 
     def _require_loaded_universe(self) -> None:
         """Raise when no universe symbol has a loaded, non-empty frame."""
-        for universe in (self.strategy.universe, self.strategy.dynamic_universe):
+        for universe in (optional_static_universe(self.strategy), optional_dynamic_universe(self.strategy)):
             if universe is None:
                 continue
             for symbol in universe.symbols:
@@ -417,7 +418,11 @@ class InteractiveStrategyRecommender:
     def _display_recent_underlying_prices(self, _date: datetime) -> None:
         """Display the most recent 5 days of underlying price for velocity_momentum strategy."""
         try:
-            universes = [u for u in (self.strategy.universe, self.strategy.dynamic_universe) if u is not None]
+            universes = [
+                u
+                for u in (optional_static_universe(self.strategy), optional_dynamic_universe(self.strategy))
+                if u is not None
+            ]
             if not universes:
                 get_logger().warning("No underlying price data available")
                 return

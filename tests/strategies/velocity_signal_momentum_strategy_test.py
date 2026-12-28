@@ -20,7 +20,15 @@ from algo_trading_engine.backtest.main import BacktestEngine
 from algo_trading_engine.dto import OptionBarDTO, OptionContractDTO
 from algo_trading_engine.enums import OptionType, StrategyType
 from algo_trading_engine.strategy import Strategy
-from algo_trading_engine.vo import ExpirationDate, Option, Position, StrikePrice, TreasuryRates, create_position
+from algo_trading_engine.vo import (
+    ExpirationDate,
+    Option,
+    OptionPosition,
+    Position,
+    StrikePrice,
+    TreasuryRates,
+    create_position,
+)
 
 
 def _load_closes(strategy: VelocitySignalMomentumStrategy, prices: Sequence[float], index: pd.DatetimeIndex) -> None:
@@ -38,8 +46,6 @@ def _load_closes(strategy: VelocitySignalMomentumStrategy, prices: Sequence[floa
         index=index,
     )
     universe = strategy.universe
-    if universe is None:
-        raise ValueError("Strategy has no universe")
     universe.replace("SPY", frame)
 
 
@@ -481,7 +487,7 @@ class TestVelocitySignalMomentumStrategy:
         prices = pd.DataFrame({"Close": [100, 101, 102]}, index=pd.date_range("2024-01-01", periods=3))
         load_strategy_frame(strategy, prices, _treasury_rates(), symbol="SPY")
         position = strategy._create_put_credit_spread(datetime(2024, 1, 1), 100.0, "2024-01-15", "SPY")
-        assert position is not None
+        assert isinstance(position, OptionPosition)
         assert position.strategy_type == StrategyType.PUT_CREDIT_SPREAD
         assert position.strike_price == 100.0
         assert position.entry_price == 2.0
@@ -691,8 +697,6 @@ class TestVelocityStrategyMarketData:
             index=dates,
         )
         universe = strategy.universe
-        if universe is None:
-            raise ValueError("Strategy has no universe")
         universe.replace("SPY", market_data)
         data = universe.frame("SPY")
         assert "SMA_15" in data.columns

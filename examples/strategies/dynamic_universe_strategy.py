@@ -33,9 +33,6 @@ class DynamicUniverseStrategy(Strategy):
 
     def on_new_date(self, date, positions, add_position, remove_position):
         super().on_new_date(date, positions, add_position, remove_position)
-        if self.dynamic_universe is None:
-            raise ValueError(f"{type(self).__name__} has no dynamic universe")
-
         active_symbols = set(self.dynamic_universe.symbols)
         for position in positions:
             if position.symbol not in active_symbols:

@@ -72,9 +72,6 @@ class CreditSpreadStrategy(Strategy):
         """
         super().on_new_date(date, positions, add_position, remove_position)
 
-        if self.universe is None:
-            return
-
         has_error = False
         for symbol in self.universe.symbols:
             if not self.universe.has_bar(symbol, date):

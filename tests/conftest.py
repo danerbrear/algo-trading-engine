@@ -33,8 +33,6 @@ def load_strategy_frame(
 ) -> None:
     """Store ``data`` on the strategy's instance universe."""
     universe = strategy.universe
-    if universe is None:
-        raise ValueError("Strategy has no universe")
     if symbol is None:
         raise ValueError("symbol is required when loading a strategy frame")
     key = symbol

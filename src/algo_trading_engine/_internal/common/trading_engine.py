@@ -62,6 +62,22 @@ def make_rt_option_bar(
     return _get_rt_option_bar
 
 
+def optional_static_universe(strategy: Strategy) -> Optional[Universe]:
+    """Return ``strategy``'s static universe, or None when it has none."""
+    try:
+        return strategy.universe
+    except ValueError:
+        return None
+
+
+def optional_dynamic_universe(strategy: Strategy) -> Optional[Universe]:
+    """Return ``strategy``'s dynamic universe, or None when it has none."""
+    try:
+        return strategy.dynamic_universe
+    except ValueError:
+        return None
+
+
 class TradingEngine(ABC):
     """
     Abstract base class for trading engines.
@@ -139,7 +155,7 @@ class TradingEngine(ABC):
         """Vectorized indicator fill from the static universe frames per indicator symbols."""
         if not self._strategy.indicators:
             return
-        static = self._strategy.universe
+        static = optional_static_universe(self._strategy)
         if static is None:
             return
         bar_count = 0
@@ -291,18 +307,13 @@ class TradingEngine(ABC):
             return self._close_from_frame(frame, date)
 
     def _strategy_frame(self, symbol: str) -> Optional[pd.DataFrame]:
-        static = self._strategy.universe
-        if static is not None:
+        for universe in (optional_static_universe(self._strategy), optional_dynamic_universe(self._strategy)):
+            if universe is None:
+                continue
             try:
-                return static.frame(symbol)
+                return universe.frame(symbol)
             except KeyError:
-                pass
-        dynamic = self._strategy.dynamic_universe
-        if dynamic is not None:
-            try:
-                return dynamic.frame(symbol)
-            except KeyError:
-                pass
+                continue
         return None
 
     def _fetch_historical_frame(self, symbol: str, date: datetime) -> Optional[pd.DataFrame]:

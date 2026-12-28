@@ -37,11 +37,6 @@ class TestWeekdayUniverseStore:
 class TestDynamicUniverseStrategy:
     def test_uses_dynamic_universe_only(self):
         strategy = DynamicUniverseStrategy()
-        assert strategy.universe is None
+        with pytest.raises(ValueError, match="no static universe"):
+            _ = strategy.universe
         assert isinstance(strategy.dynamic_universe, DynamicUniverse)
-
-    def test_on_new_date_raises_when_dynamic_universe_missing(self):
-        strategy = DynamicUniverseStrategy()
-        strategy.dynamic_universe = None
-        with pytest.raises(ValueError, match="no dynamic universe"):
-            strategy.on_new_date(datetime(2026, 6, 1), (), lambda _position: None, lambda *_args, **_kwargs: None)

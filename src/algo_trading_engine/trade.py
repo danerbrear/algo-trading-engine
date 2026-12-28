@@ -18,6 +18,8 @@ from algo_trading_engine._internal.common.trading_engine import (
     TradingEngine,
     compute_paper_trading_fetch_start_date,
     make_rt_option_bar,
+    optional_dynamic_universe,
+    optional_static_universe,
 )
 from algo_trading_engine._internal.trade.capital_manager import CapitalManager
 from algo_trading_engine._internal.trade.recommendation_engine import InteractiveStrategyRecommender
@@ -63,9 +65,8 @@ class PaperTradingEngine(TradingEngine):
             config: Paper trading configuration
             options_handler: Options handler instance (optional, will be extracted from strategy if not provided)
         """
-        if strategy.universe is None and strategy.dynamic_universe is None:
-            raise ValueError("Strategy has no universe")
-        clock_universe = strategy.universe if strategy.universe is not None else strategy.dynamic_universe
+        static = optional_static_universe(strategy)
+        clock_universe = static if static is not None else optional_dynamic_universe(strategy)
         if clock_universe is None:
             raise ValueError("Strategy has no universe")
         super().__init__(strategy, clock_universe, config=config, bar_interval=config.bar_interval)
@@ -182,7 +183,7 @@ class PaperTradingEngine(TradingEngine):
         indicators = self._strategy.indicators
         if not indicators:
             return
-        static = self._strategy.universe
+        static = optional_static_universe(self._strategy)
         if static is None:
             raise IndicatorUpdateError(f"Cannot update indicators for {date} without a static universe")
         for indicator in indicators:
@@ -191,10 +192,14 @@ class PaperTradingEngine(TradingEngine):
                     continue
                 try:
                     frame = static.frame(symbol)
-                except KeyError:
-                    continue
+                except KeyError as exc:
+                    raise IndicatorUpdateError(
+                        f"Cannot update indicator {indicator.name} for {date} without market data for {symbol}"
+                    ) from exc
                 if frame.empty:
-                    continue
+                    raise IndicatorUpdateError(
+                        f"Cannot update indicator {indicator.name} for {date} without market data for {symbol}"
+                    )
                 try:
                     indicator.update(date, frame)
                 except Exception as exc:
@@ -261,7 +266,9 @@ class PaperTradingEngine(TradingEngine):
             strategy.get_contract_list_for_date = get_contract_list_for_date
             strategy.get_option_bar = get_option_bar
             strategy.get_options_chain = get_options_chain
-        if strategy.universe is None and strategy.dynamic_universe is None:
+        static = optional_static_universe(strategy)
+        dynamic = optional_dynamic_universe(strategy)
+        if static is None and dynamic is None:
             raise ValueError("Strategy has no universe")
 
         strategy.use_snapshot_for_current_bar = True
@@ -271,13 +278,13 @@ class PaperTradingEngine(TradingEngine):
 
         retriever = DataRetriever(use_cache=config.use_cache)
         strategy.set_treasury_rates(retriever.load_treasury_rates(today, today))
-        if strategy.universe is not None:
-            strategy.universe.prepare(retriever, config.bar_interval, fetch_start_date, fetch_end)
-        if strategy.dynamic_universe is not None:
-            strategy.dynamic_universe.prepare(retriever, config.bar_interval, fetch_start_date, fetch_end)
-            strategy.dynamic_universe.load_bar(today)
+        if static is not None:
+            static.prepare(retriever, config.bar_interval, fetch_start_date, fetch_end)
+        if dynamic is not None:
+            dynamic.prepare(retriever, config.bar_interval, fetch_start_date, fetch_end)
+            dynamic.load_bar(today)
 
-        for universe in (strategy.universe, strategy.dynamic_universe):
+        for universe in (static, dynamic):
             if universe is None:
                 continue
             for symbol in universe.symbols:

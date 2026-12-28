@@ -16,7 +16,11 @@ from algo_trading_engine.indicators.indicator import Indicator
 from algo_trading_engine.indicators.average_true_return_indicator import ATRIndicator
 from algo_trading_engine.indicators.sma_indicator import SMAIndicator
 from algo_trading_engine.enums import BarTimeInterval
-from algo_trading_engine._internal.common.trading_engine import TradingEngine
+from algo_trading_engine._internal.common.trading_engine import (
+    TradingEngine,
+    optional_dynamic_universe,
+    optional_static_universe,
+)
 from algo_trading_engine.models.config import PaperTradingConfig
 
 
@@ -102,6 +106,57 @@ class TestStrategyUniverseValidation:
 
         with pytest.raises(TypeError, match="universe_set and/or pass universe_store"):
             EmptyStrategy()
+
+    def test_static_only_strategy_exposes_static_universe(self) -> None:
+        strategy = ConcreteTestStrategy()
+
+        assert strategy.universe.symbols == ("SPY",)
+        assert optional_static_universe(strategy) is strategy.universe
+        assert optional_dynamic_universe(strategy) is None
+        with pytest.raises(ValueError, match="ConcreteTestStrategy has no dynamic universe"):
+            _ = strategy.dynamic_universe
+
+    def test_dynamic_only_strategy_exposes_dynamic_universe(self) -> None:
+        class Store:
+            def symbols_for(self, when: datetime) -> list[str]:
+                del when
+                return ["QQQ"]
+
+        class DynamicOnlyStrategy(Strategy):
+            def on_new_date(self, date, positions, add_position, remove_position):
+                return None
+
+            def on_end(self, positions, remove_position, date):
+                return None
+
+        strategy = DynamicOnlyStrategy(universe_store=Store())
+
+        assert isinstance(strategy.dynamic_universe, Universe)
+        assert optional_static_universe(strategy) is None
+        assert optional_dynamic_universe(strategy) is strategy.dynamic_universe
+        with pytest.raises(ValueError, match="DynamicOnlyStrategy has no static universe"):
+            _ = strategy.universe
+
+    def test_strategy_can_expose_both_universes(self) -> None:
+        class Store:
+            def symbols_for(self, when: datetime) -> list[str]:
+                del when
+                return ["QQQ"]
+
+        class BothStrategy(Strategy):
+            universe_set = ["SPY"]
+
+            def on_new_date(self, date, positions, add_position, remove_position):
+                return None
+
+            def on_end(self, positions, remove_position, date):
+                return None
+
+        strategy = BothStrategy(universe_store=Store())
+
+        assert strategy.universe.symbols == ("SPY",)
+        assert isinstance(strategy.dynamic_universe, Universe)
+        assert strategy.universe is not strategy.dynamic_universe
 
 
 class TestStrategyIndicatorInitialization:
@@ -377,8 +432,6 @@ class TestStrategyUniverseFrame:
         )
         load_strategy_frame(strategy, data, symbol="SPY")
         universe = strategy.universe
-        if universe is None:
-            raise ValueError("Strategy has no universe")
         frame = universe.frame("SPY")
         pd.testing.assert_frame_equal(frame[data.columns], data, check_dtype=False)
         indicator.update(datetime(2024, 1, 5), data)
@@ -669,8 +722,6 @@ class _PrecomputeTestEngine(TradingEngine):
 
 def _require_universe(strategy: Strategy) -> Universe:
     universe = strategy.universe
-    if universe is None:
-        raise ValueError("Strategy has no universe")
     return universe
 
 
@@ -771,8 +822,6 @@ class TestStrategyHistoricalLookupWithWarmUp:
             super().on_new_date(date, positions, add_position, remove_position)
             atr = self.indicators[0]
             self.current_atr_value = atr.get_value_at(date)
-            if self.universe is None:
-                raise ValueError(f"{type(self).__name__} has no static universe")
             data = self.universe.frame("SPY")
             bar_idx = data.index.get_loc(date)
             assert isinstance(bar_idx, int)
@@ -830,8 +879,6 @@ class TestStrategyUniverseSchema:
         strategy = ConcreteTestStrategy()
         load_strategy_frame(strategy, _daily_ohlcv(5), symbol="SPY")
         universe = strategy.universe
-        if universe is None:
-            raise ValueError("Strategy has no universe")
         assert not universe.frame("SPY").empty
 
     def test_override_requires_declared_columns(self):
@@ -853,8 +900,6 @@ class TestStrategyUniverseSchema:
 
         strategy = SchemaOverrideStrategy()
         universe = strategy.universe
-        if universe is None:
-            raise ValueError("Strategy has no universe")
         with pytest.raises(SchemaError):
             universe.replace("SPY", _daily_ohlcv(5))
 
@@ -886,8 +931,6 @@ class TestStrategyUniverseSchema:
 
         strategy = EnrichOnlyStrategy()
         universe = strategy.universe
-        if universe is None:
-            raise ValueError("Strategy has no universe")
         invalid = pd.DataFrame({"NotAColumn": [1.0, 2.0, 3.0]})
         with pytest.raises((SchemaError, SchemaErrors)):
             universe.replace("SPY", invalid)

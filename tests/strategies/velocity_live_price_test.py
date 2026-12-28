@@ -50,8 +50,6 @@ class TestVelocityLivePrice(unittest.TestCase):
         strategy = self._strategy()
         load_strategy_frame(strategy, self.test_data.copy(), symbol="SPY")
         universe = strategy.universe
-        if universe is None:
-            raise ValueError("Strategy has no universe")
         data_before = universe.frame("SPY")
         length_before = len(data_before)
         with patch.object(strategy, "_check_trend_success", return_value=(False, 0, 0.0)):
