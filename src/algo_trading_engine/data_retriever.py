@@ -126,16 +126,18 @@ class DataRetriever:
 
         get_logger().info(f"Fetching {interval_str} bars for {symbol} from {start_date} onwards...")
 
-        ticker = yf.Ticker(symbol)
-
-        info = retry_on_yahoo_rate_limit(lambda: ticker.info)
+        # yfinance caches failed cookie/crumb state on the Ticker instance; a reused
+        # instance can raise a different error on retry after YFRateLimitError.
+        info = retry_on_yahoo_rate_limit(lambda: yf.Ticker(symbol).info)
         if not info or len(info) == 0:
             raise ValueError(f"Invalid symbol or no info available for {symbol}")
 
         start_date_ts = pd.Timestamp(start_date)
         yf_end = self._yfinance_end_exclusive(end_inclusive)
 
-        data = retry_on_yahoo_rate_limit(lambda: ticker.history(start=start_date_ts, end=yf_end, interval=interval_str))
+        data = retry_on_yahoo_rate_limit(
+            lambda: yf.Ticker(symbol).history(start=start_date_ts, end=yf_end, interval=interval_str)
+        )
 
         if data.empty:
             raise ValueError(

@@ -154,21 +154,26 @@ class TestDataRetrieverFetchWithInterval:
     @patch("algo_trading_engine.data_retriever.DataRetriever._load_cached_data_range")
     @patch("yfinance.Ticker")
     def test_fetch_data_retries_history_on_yahoo_rate_limit(self, mock_ticker_class, mock_load_cache, _sleep_mock):
-        """Uncached fetch retries ticker.history when Yahoo returns YFRateLimitError."""
+        """Uncached fetch builds a new Ticker on each retry after YFRateLimitError."""
         from yfinance.exceptions import YFRateLimitError
 
         mock_load_cache.return_value = None
         retriever = DataRetriever()
-        mock_ticker = Mock()
-        mock_ticker.info = {"symbol": "SPY"}
+        info_ticker = Mock()
+        info_ticker.info = {"symbol": "SPY"}
+        failing_ticker = Mock()
+        failing_ticker.history.side_effect = YFRateLimitError()
+        ok_ticker = Mock()
         frame = self.create_mock_ticker_data(10, BarTimeInterval.DAY)
-        mock_ticker.history.side_effect = [YFRateLimitError(), frame]
-        mock_ticker_class.return_value = mock_ticker
+        ok_ticker.history.return_value = frame
+        mock_ticker_class.side_effect = [info_ticker, failing_ticker, ok_ticker]
 
         data = retriever.fetch_data_for_period("SPY", BarTimeInterval.DAY, "2024-01-01", "2024-01-10")
 
         assert len(data) > 0
-        assert mock_ticker.history.call_count == 2
+        assert mock_ticker_class.call_count == 3
+        failing_ticker.history.assert_called_once()
+        ok_ticker.history.assert_called_once()
 
     @patch("algo_trading_engine.data_retriever.DataRetriever._load_cached_data_range")
     @patch("yfinance.Ticker")
