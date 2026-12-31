@@ -150,6 +150,26 @@ class TestDataRetrieverFetchWithInterval:
         call_kwargs = mock_ticker.history.call_args.kwargs
         assert "data_type" not in call_kwargs
 
+    @patch("algo_trading_engine._internal.util.retry.time.sleep")
+    @patch("algo_trading_engine.data_retriever.DataRetriever._load_cached_data_range")
+    @patch("yfinance.Ticker")
+    def test_fetch_data_retries_history_on_yahoo_rate_limit(self, mock_ticker_class, mock_load_cache, _sleep_mock):
+        """Uncached fetch retries ticker.history when Yahoo returns YFRateLimitError."""
+        from yfinance.exceptions import YFRateLimitError
+
+        mock_load_cache.return_value = None
+        retriever = DataRetriever()
+        mock_ticker = Mock()
+        mock_ticker.info = {"symbol": "SPY"}
+        frame = self.create_mock_ticker_data(10, BarTimeInterval.DAY)
+        mock_ticker.history.side_effect = [YFRateLimitError(), frame]
+        mock_ticker_class.return_value = mock_ticker
+
+        data = retriever.fetch_data_for_period("SPY", BarTimeInterval.DAY, "2024-01-01", "2024-01-10")
+
+        assert len(data) > 0
+        assert mock_ticker.history.call_count == 2
+
     @patch("algo_trading_engine.data_retriever.DataRetriever._load_cached_data_range")
     @patch("yfinance.Ticker")
     def test_fetch_data_error_includes_interval(self, mock_ticker_class, mock_load_cache):

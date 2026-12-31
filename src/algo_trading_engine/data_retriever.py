@@ -7,6 +7,7 @@ from typing import ClassVar, Dict, Optional
 
 from algo_trading_engine._internal.common.cache.cache_manager import CacheManager
 from algo_trading_engine._internal.util.date_formats import DateFormats
+from algo_trading_engine._internal.util.retry import retry_on_yahoo_rate_limit
 from algo_trading_engine._internal.util.market_clock import (
     bars_through,
     market_index,
@@ -127,14 +128,14 @@ class DataRetriever:
 
         ticker = yf.Ticker(symbol)
 
-        info = ticker.info
+        info = retry_on_yahoo_rate_limit(lambda: ticker.info)
         if not info or len(info) == 0:
             raise ValueError(f"Invalid symbol or no info available for {symbol}")
 
         start_date_ts = pd.Timestamp(start_date)
         yf_end = self._yfinance_end_exclusive(end_inclusive)
 
-        data = ticker.history(start=start_date_ts, end=yf_end, interval=interval_str)
+        data = retry_on_yahoo_rate_limit(lambda: ticker.history(start=start_date_ts, end=yf_end, interval=interval_str))
 
         if data.empty:
             raise ValueError(
