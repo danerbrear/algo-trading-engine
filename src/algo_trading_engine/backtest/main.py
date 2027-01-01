@@ -291,8 +291,6 @@ class BacktestEngine(TradingEngine):
         for _, date in enumerate(date_range):
             if dynamic is not None:
                 dynamic.load_bar(market_time(date))
-                if not dynamic.symbols:
-                    continue
 
             positions_tuple = tuple(self.positions)
 
