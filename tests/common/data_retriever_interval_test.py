@@ -94,7 +94,6 @@ class TestDataRetrieverFetchWithInterval:
         mock_load_cache.return_value = None
         retriever = DataRetriever()
         mock_ticker = Mock()
-        mock_ticker.info = {"symbol": "SPY"}
         mock_ticker.history.return_value = self.create_mock_ticker_data(10, BarTimeInterval.DAY)
         mock_ticker_class.return_value = mock_ticker
         data = retriever.fetch_data_for_period("SPY", BarTimeInterval.DAY, "2024-01-01", "2024-01-10")
@@ -110,7 +109,6 @@ class TestDataRetrieverFetchWithInterval:
         mock_load_cache.return_value = None
         retriever = DataRetriever()
         mock_ticker = Mock()
-        mock_ticker.info = {"symbol": "SPY"}
         mock_ticker.history.return_value = self.create_mock_ticker_data(24, BarTimeInterval.HOUR)
         mock_ticker_class.return_value = mock_ticker
         data = retriever.fetch_data_for_period("SPY", BarTimeInterval.HOUR, "2024-01-01", "2024-01-02")
@@ -126,7 +124,6 @@ class TestDataRetrieverFetchWithInterval:
         mock_load_cache.return_value = None
         retriever = DataRetriever()
         mock_ticker = Mock()
-        mock_ticker.info = {"symbol": "SPY"}
         mock_ticker.history.return_value = self.create_mock_ticker_data(60, BarTimeInterval.MINUTE)
         mock_ticker_class.return_value = mock_ticker
         data = retriever.fetch_data_for_period("SPY", BarTimeInterval.MINUTE, "2024-01-01", "2024-01-01 23:59")
@@ -142,7 +139,6 @@ class TestDataRetrieverFetchWithInterval:
         mock_load_cache.return_value = None
         retriever = DataRetriever()
         mock_ticker = Mock()
-        mock_ticker.info = {"symbol": "SPY"}
         mock_ticker.history.return_value = self.create_mock_ticker_data(10, BarTimeInterval.DAY)
         mock_ticker_class.return_value = mock_ticker
         data = retriever.fetch_data_for_period("SPY", BarTimeInterval.DAY, "2024-01-01", "2024-01-10")
@@ -159,19 +155,17 @@ class TestDataRetrieverFetchWithInterval:
 
         mock_load_cache.return_value = None
         retriever = DataRetriever()
-        info_ticker = Mock()
-        info_ticker.info = {"symbol": "SPY"}
         failing_ticker = Mock()
         failing_ticker.history.side_effect = YFRateLimitError()
         ok_ticker = Mock()
         frame = self.create_mock_ticker_data(10, BarTimeInterval.DAY)
         ok_ticker.history.return_value = frame
-        mock_ticker_class.side_effect = [info_ticker, failing_ticker, ok_ticker]
+        mock_ticker_class.side_effect = [failing_ticker, ok_ticker]
 
         data = retriever.fetch_data_for_period("SPY", BarTimeInterval.DAY, "2024-01-01", "2024-01-10")
 
         assert len(data) > 0
-        assert mock_ticker_class.call_count == 3
+        assert mock_ticker_class.call_count == 2
         failing_ticker.history.assert_called_once()
         ok_ticker.history.assert_called_once()
 
@@ -182,7 +176,6 @@ class TestDataRetrieverFetchWithInterval:
         mock_load_cache.return_value = None
         retriever = DataRetriever()
         mock_ticker = Mock()
-        mock_ticker.info = {"symbol": "SPY"}
         mock_ticker.history.return_value = pd.DataFrame()
         mock_ticker_class.return_value = mock_ticker
         with pytest.raises(ValueError) as exc_info:
@@ -252,7 +245,6 @@ class TestDailyCachePerformance:
                 index=dates,
             )
             mock_ticker = Mock()
-            mock_ticker.info = {"symbol": "SPY"}
             mock_ticker.history.return_value = mock_data
             mock_ticker_class.return_value = mock_ticker
             retriever.fetch_data_for_period("SPY", BarTimeInterval.DAY, "2024-01-01", "2024-04-09")
@@ -320,7 +312,6 @@ class TestDataRetrieverUseCache:
             index=dates,
         )
         mock_ticker = Mock()
-        mock_ticker.info = {"symbol": "ZZZ_NO_CACHE"}
         mock_ticker.history.return_value = mock_data
         mock_ticker_class.return_value = mock_ticker
         data = retriever.fetch_data_for_period("ZZZ_NO_CACHE", BarTimeInterval.DAY, "2024-01-01", "2024-01-10")
@@ -348,7 +339,6 @@ class TestDataRetrieverUseCache:
             index=dates,
         )
         mock_ticker = Mock()
-        mock_ticker.info = {"symbol": "SPY"}
         mock_ticker.history.return_value = mock_data
         mock_ticker_class.return_value = mock_ticker
         retriever.fetch_data_for_period("SPY", BarTimeInterval.DAY, "2024-01-01", "2024-01-10")
@@ -583,7 +573,6 @@ class TestMarketTimeBoundary:
 
     def _mock_ticker(self, symbol: str, provider_bars: pd.DataFrame) -> Mock:
         mock_ticker = Mock()
-        mock_ticker.info = {"symbol": symbol}
         mock_ticker.history.return_value = provider_bars
         return mock_ticker
 
