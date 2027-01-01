@@ -1,7 +1,9 @@
 import yfinance as yf
+from yfinance.exceptions import YFRateLimitError
 import pandas as pd
 import numpy as np
 from datetime import date, datetime, timedelta
+from decimal import Decimal
 from pathlib import Path
 from typing import ClassVar, Dict, Optional
 
@@ -250,6 +252,37 @@ class DataRetriever:
         except Exception as yfinance_error:
             get_logger().error(f"Error fetching live price from yfinance for {symbol}: {str(yfinance_error)}")
             return None
+
+    def get_market_cap(self, symbol: str) -> Optional[Decimal]:
+        """Fetch current market cap for a symbol (cached per symbol on disk).
+
+        Yahoo returns a snapshot; callers (including backtests) treat that value
+        as constant for the symbol.
+        """
+        cache_symbol = symbol.upper()
+        if self.use_cache:
+            cached = self._load_cached_market_cap(cache_symbol)
+            if cached is not None:
+                return cached
+
+        try:
+            get_logger().info(f"Fetching market cap for {symbol} using yfinance...")
+            info = retry_on_yahoo_rate_limit(lambda: yf.Ticker(symbol).info)
+            raw_market_cap = None if info is None else info.get("marketCap")
+            if raw_market_cap is None:
+                get_logger().warning(f"No market cap data available from yfinance for {symbol}")
+                return None
+            market_cap = Decimal(str(raw_market_cap))
+        except Exception as yfinance_error:
+            if isinstance(yfinance_error, YFRateLimitError):
+                raise
+            get_logger().error(f"Error fetching market cap from yfinance for {symbol}: {str(yfinance_error)}")
+            return None
+
+        if self.use_cache:
+            self._save_market_cap_to_cache(cache_symbol, market_cap)
+        get_logger().info(f"Market cap for {symbol}: {market_cap}")
+        return market_cap
 
     @staticmethod
     def _as_timestamp(value: datetime | str) -> pd.Timestamp:
@@ -578,6 +611,17 @@ class DataRetriever:
                 )
                 pd.DataFrame([row]).to_pickle(cache_file)
             get_logger().info(f"Cached {len(data)} {interval_str} bars to {interval_dir}/")
+
+    def _load_cached_market_cap(self, symbol: str) -> Optional[Decimal]:
+        cached = self.cache_manager.load_from_cache(f"{symbol}.pkl", "market_cap")
+        if isinstance(cached, Decimal):
+            get_logger().debug(f"Using cached market cap for {symbol}: {cached}")
+            return cached
+        return None
+
+    def _save_market_cap_to_cache(self, symbol: str, market_cap: Decimal) -> None:
+        self.cache_manager.save_to_cache(market_cap, f"{symbol}.pkl", "market_cap")
+        get_logger().info(f"Cached market cap for {symbol}")
 
     def _fetch_gap_and_merge(
         self,
